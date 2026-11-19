@@ -5,12 +5,11 @@ import type { RoutingRoute } from '../../../types/usageRouting';
 
 /**
  * The routing map's travelling requests: a short stroke of light leaves the
- * model, passes through the gateway to the credential CPA picked, waits there
- * while that credential answers, and comes back - the sign-in showcase's pulse,
- * driven by real traffic. Every request sets out in the map's one light, and
- * what comes back is the verdict - green for an answer, red for a refusal. The
- * lanes themselves stay neutral: the colour belongs to what travels them, never
- * to the connection.
+ * client and its key, reaches the model, goes on to the credential CPA picked,
+ * waits there while that credential answers, and comes back by the same path.
+ * Every request sets out in the map's one light, and what comes back is the
+ * verdict - green for an answer, red for a refusal. The lanes stay neutral: the
+ * colour belongs to what travels them, never to the connection.
  *
  * Performance invariants:
  * - Node glow interpolation tracks active keyframes in memory rather than calling
@@ -26,11 +25,11 @@ export const MAX_REPLAYED_ROUTES = 8;
 export const MAX_LIVE_PACKETS = 16;
 /** The gap between two requests of one read, so a burst reads as a sequence without lagging it. */
 const ROUTE_STAGGER_MS = 70;
-/** A hop from a model to the gateway, or back. */
-const LANE_HOP_MS = Math.round(MOTION_ROUTE.duration * 0.85);
-/** A hop from the gateway to a credential, or back. */
+/** A hop from a client to its model, or back. */
+const CLIENT_HOP_MS = Math.round(MOTION_ROUTE.duration * 0.85);
+/** A hop from a model to a credential, or back. */
 const EDGE_HOP_MS = MOTION_ROUTE.duration;
-/** A refused request returns to the gateway quicker than an answer: nothing is carried back. */
+/** A refused request returns to the model quicker than an answer: nothing is carried back. */
 const REFUSAL_HOP_MS = Math.round(MOTION_ROUTE.duration * 0.75);
 /** How long a refusal shows at the credential before the request moves on. */
 const REFUSAL_PAUSE_MS = 180;
@@ -51,28 +50,23 @@ export interface PacketStage {
   /** A tile's light: the wash across it and the edge that brightens. */
   wash: (key: string) => HTMLElement | null;
   halo: (key: string) => HTMLElement | null;
-  /** The gateway node, marked busy while any request is on the map. */
-  gateway: () => HTMLElement | null;
   classNames: {
     packet: string;
     packetHead: string;
     packetTail: string;
-    gatewayBusy: string;
     washRequest: string;
     washSuccess: string;
     washFailure: string;
   };
 }
 
-export function laneKey(modelId: string): string {
-  return `in:${modelId}`;
+export function clientLinkKey(clientId: string, modelId: string): string {
+  return `client:${clientId}\u0000${modelId}`;
 }
 
-export function edgeKey(targetId: string): string {
-  return `out:${targetId}`;
+export function edgeKey(modelId: string, targetId: string): string {
+  return `out:${modelId}\u0000${targetId}`;
 }
-
-export const GATEWAY_NODE = 'gateway';
 
 function easeInOutQuad(progress: number): number {
   return progress < 0.5 ? 2 * progress ** 2 : 1 - (-2 * progress + 2) ** 2 / 2;
@@ -153,8 +147,6 @@ export function createPacketPlayer(stage: PacketStage) {
     const timer = setTimeout(() => { waits.delete(timer); resolve(); }, ms);
     waits.set(timer, resolve);
   });
-
-  const setBusy = () => stage.gateway()?.classList.toggle(stage.classNames.gatewayBusy, inFlight > 0 && !isDisposed);
 
   const glow = (element: HTMLElement, peak: number) => {
     const now = performance.now();
@@ -276,16 +268,18 @@ export function createPacketPlayer(stage: PacketStage) {
     const packet = launch();
     if (!packet) return;
     inFlight++;
-    setBusy();
     try {
-      const home = laneKey(route.modelId);
+      const caller = clientLinkKey(route.clientId, route.modelId);
+      const hasCaller = Boolean(stage.path(caller));
+      if (hasCaller) {
+        acknowledge(route.clientId, 'request');
+        if (!(await fly(trip, packet, caller, REQUEST_COLOR, false, CLIENT_HOP_MS))) return;
+      }
       acknowledge(route.modelId, 'request');
-      if (!(await fly(trip, packet, home, REQUEST_COLOR, false, LANE_HOP_MS))) return;
-      acknowledge(GATEWAY_NODE, 'request');
 
       for (let index = 0; index < route.attempts.length; index++) {
         const attempt = route.attempts[index];
-        const edge = edgeKey(attempt.targetId);
+        const edge = edgeKey(route.modelId, attempt.targetId);
         if (!(await fly(trip, packet, edge, REQUEST_COLOR, false, EDGE_HOP_MS))) return;
         acknowledge(attempt.targetId, 'request', false);
         await wait(holdFor(attempt.event.latency_ms));
@@ -297,7 +291,7 @@ export function createPacketPlayer(stage: PacketStage) {
           if (!isCurrent(trip)) return;
           if (!isLast) {
             if (!(await fly(trip, packet, edge, VERDICT_COLORS.failure, true, REFUSAL_HOP_MS))) return;
-            acknowledge(GATEWAY_NODE, 'failure');
+            acknowledge(route.modelId, 'failure');
             continue;
           }
         } else {
@@ -305,14 +299,13 @@ export function createPacketPlayer(stage: PacketStage) {
         }
         const tone = attempt.event.failed ? 'failure' : 'success';
         if (!(await fly(trip, packet, edge, VERDICT_COLORS[tone], true, EDGE_HOP_MS))) return;
-        acknowledge(GATEWAY_NODE, tone);
-        if (!(await fly(trip, packet, home, VERDICT_COLORS[tone], true, LANE_HOP_MS))) return;
         acknowledge(route.modelId, tone);
+        if (hasCaller && !(await fly(trip, packet, caller, VERDICT_COLORS[tone], true, CLIENT_HOP_MS))) return;
+        if (hasCaller) acknowledge(route.clientId, tone);
         break;
       }
     } finally {
       inFlight--;
-      setBusy();
       land(packet);
     }
   };
@@ -334,7 +327,6 @@ export function createPacketPlayer(stage: PacketStage) {
     animations.clear();
     for (const packet of packets) packet.holder.remove();
     packets.clear();
-    stage.gateway()?.classList.remove(stage.classNames.gatewayBusy);
   };
   const isPageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
   const onVisibilityChange = () => {

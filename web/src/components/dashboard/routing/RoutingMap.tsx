@@ -5,20 +5,26 @@ import { isMotionReduced } from '../../../utils/motionPreference';
 import { useIsRouteActive } from '../../../performance/routeContract';
 import { sharedResizeObserverHub } from '../../../performance/resizeObserverHub';
 
-import { BrandArtwork } from '../../common/BrandArtwork';
+import { ClientMark } from '../../common/ClientMark';
 import { ProviderBrandIcon } from '../../LobeIcon';
 import { ModelMark } from '../../ModelMark';
+import { KeyOutlined } from '../../icons';
 import { useT } from '../../../i18n';
 import { MOTION_ROUTE_ENTER, MOTION_ROUTE_EXIT, MOTION_ROUTE_PRESENCE } from '../../../theme/themeConfig';
+import { clientProductName, eventClientId } from '../../../types/clientAgents';
 import {
+  MAX_DRAWN_CLIENTS,
   MAX_DRAWN_MODELS,
+  type ClientLink,
   type PresencePhase,
+  type RoutingClientRow,
+  type RoutingLink,
   type RoutingModel,
   type RoutingModelRow,
   type RoutingRoute,
   type RoutingTarget,
 } from '../../../types/usageRouting';
-import { GATEWAY_NODE, createPacketPlayer, edgeKey, laneKey } from './routingPackets';
+import { clientLinkKey, createPacketPlayer, edgeKey } from './routingPackets';
 import { targetIdentity, type IdentitySources } from './routingIdentity';
 import { CooldownLabel } from './CooldownLabel';
 import { usePresence } from './usePresence';
@@ -28,19 +34,11 @@ import styles from './RoutingPanel.module.css';
 interface Point { x: number; y: number }
 
 const PRESENCE_SHIFT_PX = 12;
-const COMPACT_SPINE_MAX_WIDTH = 620;
-const awayFrom = (side: 1 | -1, container: HTMLElement | null) => {
-  const panel = container?.closest<HTMLElement>('[data-testid="dashboard-routing"]') ?? container;
-  const effectiveSide = side === 1 && panel && panel.clientWidth > 0 && panel.clientWidth <= COMPACT_SPINE_MAX_WIDTH
-    ? -1
-    : side;
-  return `translateX(${effectiveSide * PRESENCE_SHIFT_PX}px)`;
-};
+const awayFrom = (side: 1 | -1) => `translateX(${side * PRESENCE_SHIFT_PX}px)`;
 const ENTER_STAGGER_MS = 40;
-const TRACKING_MS = MOTION_ROUTE_ENTER.duration + MAX_DRAWN_MODELS * ENTER_STAGGER_MS + 80;
+const TRACKING_MS = MOTION_ROUTE_ENTER.duration + (MAX_DRAWN_CLIENTS + MAX_DRAWN_MODELS) * ENTER_STAGGER_MS + 80;
 const DENSE_ROWS = 4;
-const GHOST = '\u0000ghost';
-const ORBIT_BOX = 184;
+const GHOST = 'ghost';
 
 function curve(from: Point, to: Point): string {
   const dx = (to.x - from.x) * 0.55;
@@ -107,8 +105,11 @@ export interface RoutingMapProps {
   arrivals: RoutingArrivals;
 }
 
+const clientKey = (row: RoutingClientRow) => row.id;
 const modelKey = (row: RoutingModelRow) => row.id;
 const targetKey = (target: RoutingTarget) => target.id;
+const clientLinkId = (link: ClientLink) => `${link.clientId}\u0000${link.modelId}`;
+const linkKey = (link: RoutingLink) => `${link.modelId}\u0000${link.targetId}`;
 const ghostKey = (key: string) => key;
 
 export const RoutingMap = React.memo(function RoutingMap({
@@ -121,9 +122,8 @@ export const RoutingMap = React.memo(function RoutingMap({
   const t = useT();
   const containerRef = React.useRef<HTMLDivElement>(null);
   const layerRef = React.useRef<SVGGElement>(null);
-  const hubRef = React.useRef<HTMLDivElement>(null);
-  const gatewayRef = React.useRef<HTMLSpanElement>(null);
   const paths = useRegistry<SVGPathElement>();
+  const clientTiles = useRegistry<HTMLElement>();
   const modelTiles = useRegistry<HTMLElement>();
   const targetTiles = useRegistry<HTMLElement>();
   const washes = useRegistry<HTMLElement>();
@@ -134,6 +134,7 @@ export const RoutingMap = React.memo(function RoutingMap({
   const hasObservedLayoutRef = React.useRef(false);
   const exitMs = isReducedMotion ? 0 : MOTION_ROUTE_EXIT.duration;
   const isEmpty = model.models.length === 0;
+  const clients = usePresence(model.clients, clientKey, exitMs);
   const models = usePresence(model.models, modelKey, exitMs);
   const targets = usePresence(model.targets, targetKey, exitMs);
   const ghostItems = React.useMemo(() => (isEmpty ? [GHOST] : []), [isEmpty]);
@@ -141,63 +142,60 @@ export const RoutingMap = React.memo(function RoutingMap({
 
   const draw = React.useCallback(() => {
     const container = containerRef.current;
-    const gateway = gatewayRef.current;
-    if (!container || !gateway) return;
+    if (!container) return;
 
     // Phase 1: Batch all DOM geometry reads up front without `querySelectorAll` scans.
     const box = container.getBoundingClientRect();
     if (!(box.width > 0 && box.height > 0)) return;
-    const node = gateway.getBoundingClientRect();
-    const middle = node.top + node.height / 2 - box.top;
-    const gatewayLeftX = node.left - box.left;
-    const gatewayRightX = node.right - box.left;
-    const gatewayMidX = gatewayLeftX + node.width / 2;
 
-    const modelAnchors = new Map<string, Point>();
+    const clientAnchors = new Map<string, Point>();
+    for (const [id, element] of clientTiles.entries()) {
+      const rect = element.getBoundingClientRect();
+      clientAnchors.set(id, { x: rect.right - box.left, y: rect.top + rect.height / 2 - box.top });
+    }
+    // A model faces the gateway on its left and the credential on its right, so it has two ports.
+    const modelAnchors = new Map<string, { in: Point; out: Point }>();
     for (const [id, element] of modelTiles.entries()) {
       const rect = element.getBoundingClientRect();
-      modelAnchors.set(id, { x: rect.right - box.left, y: rect.top + rect.height / 2 - box.top });
+      const y = rect.top + rect.height / 2 - box.top;
+      modelAnchors.set(id, {
+        in: { x: rect.left - box.left, y },
+        out: { x: rect.right - box.left, y },
+      });
     }
-
-    let isSpineLayout = false;
     const targetAnchors = new Map<string, Point>();
     for (const [id, element] of targetTiles.entries()) {
       const rect = element.getBoundingClientRect();
-      const targetMidX = rect.left - box.left + rect.width / 2;
-      const isLeftOfGateway = targetMidX < gatewayMidX;
-      if (isLeftOfGateway) isSpineLayout = true;
-      targetAnchors.set(id, {
-        x: (isLeftOfGateway ? rect.right : rect.left) - box.left,
-        y: rect.top + rect.height / 2 - box.top,
-      });
+      targetAnchors.set(id, { x: rect.left - box.left, y: rect.top + rect.height / 2 - box.top });
     }
 
-    // On narrow/mobile containers, both columns sit on the left with their tiles facing the right
-    // gateway corridor; separating inbound (upper-left) and outbound (lower-left) ports keeps S-curves
-    // untangled inside the open corridor.
-    const portSpread = Math.min(10, node.height * 0.16);
-    const hubIn: Point = isSpineLayout
-      ? { x: gatewayLeftX, y: middle - portSpread }
-      : { x: gatewayLeftX, y: middle };
-    const hubOut: Point = isSpineLayout
-      ? { x: gatewayLeftX, y: middle + portSpread }
-      : { x: gatewayRightX, y: middle };
-
-    // Phase 2: Write only changed SVG path strings.
+    // Phase 2: Write only changed SVG path strings. Each edge is keyed by both ends,
+    // so one model serving several callers or credentials gets a lane to each.
     for (const [key, path] of paths.entries()) {
       let d = '';
-      if (key.startsWith('in:')) {
-        const from = modelAnchors.get(key.slice(3));
-        if (from) d = curve(from, hubIn);
+      if (key.startsWith('client:')) {
+        const [clientId, modelId] = key.slice(7).split('\u0000');
+        const from = clientAnchors.get(clientId);
+        const to = modelAnchors.get(modelId);
+        if (from && to) d = curve(from, to.in);
       } else if (key.startsWith('out:')) {
-        const to = targetAnchors.get(key.slice(4));
-        if (to) d = curve(hubOut, to);
+        const [modelId, targetId] = key.slice(4).split('\u0000');
+        const from = modelAnchors.get(modelId);
+        const to = targetAnchors.get(targetId);
+        if (from && to) d = curve(from.out, to);
       }
       if (path.getAttribute('d') !== d) path.setAttribute('d', d);
     }
-  }, [modelTiles, targetTiles, paths]);
+  }, [clientTiles, modelTiles, targetTiles, paths]);
 
-  const keysSignature = `${models.map((e) => e.key).join(',')}|${targets.map((e) => `${e.key}:${e.item.cooldown ? 1 : 0}`).join(',')}|${ghosts.map((e) => e.key).join(',')}`;
+  const keysSignature = [
+    clients.map((e) => e.key).join(','),
+    models.map((e) => e.key).join(','),
+    model.clientLinks.map(clientLinkId).join(','),
+    model.links.map(linkKey).join(','),
+    targets.map((e) => `${e.key}:${e.item.cooldown ? 1 : 0}`).join(','),
+    ghosts.map((e) => e.key).join(','),
+  ].join('|');
   const latestKeysRef = React.useRef(keysSignature);
   const lastDrawnKeysRef = React.useRef<string>('');
   const prevRouteActiveRef = React.useRef(isRouteActive);
@@ -311,12 +309,10 @@ export const RoutingMap = React.memo(function RoutingMap({
       path: paths.get,
       wash: washes.get,
       halo: halos.get,
-      gateway: () => hubRef.current,
       classNames: {
         packet: styles['packet'],
         packetHead: styles['packet-head'],
         packetTail: styles['packet-tail'],
-        gatewayBusy: styles['hub-busy'],
         washRequest: styles['wash-request'],
         washSuccess: styles['wash-success'],
         washFailure: styles['wash-failure'],
@@ -334,59 +330,104 @@ export const RoutingMap = React.memo(function RoutingMap({
     playerRef.current?.play(arrivals.routes);
   }, [arrivals, isRouteActive]);
 
-  const isDense = Math.max(models.length, targets.length) > DENSE_ROWS;
+  const isDense = Math.max(clients.length, models.length, targets.length) > DENSE_ROWS;
+  const targetById = new Map(model.targets.map((target) => [target.id, target]));
 
   return (
     <div
       ref={containerRef}
-      className={clsx(styles['map'], isDense && styles['map-dense'], isEmpty && styles['map-idle'])}
+      className={clsx(styles['map'], isDense && styles['map-dense'])}
       data-testid="routing-map"
       data-routing-map=""
     >
       <svg className={styles['map-edges']} aria-hidden="true">
         {ghosts.map(({ key, phase }) => (
           <React.Fragment key={key}>
-            <GhostLane phase={phase} modelId={GHOST} pathRef={paths.ref(laneKey(GHOST))} />
-            <GhostLane phase={phase} targetId={GHOST} pathRef={paths.ref(edgeKey(GHOST))} />
+            <GhostLane phase={phase} clientId={GHOST} modelId={GHOST} pathRef={paths.ref(clientLinkKey(GHOST, GHOST))} />
+            <GhostLane phase={phase} modelId={GHOST} targetId={GHOST} pathRef={paths.ref(edgeKey(GHOST, GHOST))} />
           </React.Fragment>
         ))}
-        {models.map(({ key, item, phase }) => (
-          <Lane
-            key={`in:${key}`}
-            phase={phase}
-            delayMs={0}
-            modelId={key}
-            isFailing={item.failures === item.requests}
-            pathRef={paths.ref(laneKey(key))}
-          />
-        ))}
-        {targets.map(({ key, item, phase }) => (
-          <Lane
-            key={`out:${key}`}
-            phase={phase}
-            delayMs={0}
-            targetId={key}
-            isFailing={item.failures === item.attempts}
-            isResting={Boolean(item.cooldown)}
-            pathRef={paths.ref(edgeKey(key))}
-          />
-        ))}
+        {model.clientLinks.map((link) => {
+          const client = clients.find((entry) => entry.key === link.clientId);
+          return (
+            <Lane
+              key={`client:${clientLinkId(link)}`}
+              phase="present"
+              delayMs={0}
+              clientId={link.clientId}
+              modelId={link.modelId}
+              isFailing={Boolean(client && client.item.failures === client.item.requests)}
+              pathRef={paths.ref(clientLinkKey(link.clientId, link.modelId))}
+            />
+          );
+        })}
+        {model.links.map((link) => {
+          const target = targetById.get(link.targetId);
+          return (
+            <Lane
+              key={`out:${linkKey(link)}`}
+              phase="present"
+              delayMs={0}
+              modelId={link.modelId}
+              targetId={link.targetId}
+              isFailing={Boolean(target && target.failures === target.attempts)}
+              isResting={Boolean(target?.cooldown)}
+              pathRef={paths.ref(edgeKey(link.modelId, link.targetId))}
+            />
+          );
+        })}
         <g ref={layerRef} data-testid="routing-packets" />
       </svg>
+
+      <div className={clsx(styles['map-column'], styles['column-clients'])} role="list" aria-label={t('routing.clients')}>
+        <ColumnHead label={t('routing.clients')} containerRef={containerRef} onMotion={notifyRowMotion} />
+        {ghosts.map(({ key, phase }) => (
+          <GhostNode
+            key={key}
+            side={-1}
+            routeAs="client"
+            phase={phase}
+            containerRef={containerRef}
+            onMotion={notifyRowMotion}
+            tileRef={clientTiles.ref(GHOST)}
+            title={t('routing.empty')}
+            hint={t('routing.empty_hint')}
+            testId="routing-empty-client"
+          />
+        ))}
+        {clients.map(({ key, item, phase }) => (
+          <ClientNode
+            key={key}
+            client={item}
+            phase={phase}
+            delayMs={0}
+            containerRef={containerRef}
+            onMotion={notifyRowMotion}
+            tileRef={clientTiles.ref(key)}
+            washRef={washes.ref(key)}
+            haloRef={halos.ref(key)}
+          />
+        ))}
+        {model.hiddenClients > 0 && (
+          <div className={styles['column-more']}>{t('routing.more_clients', { count: model.hiddenClients })}</div>
+        )}
+      </div>
 
       <div className={clsx(styles['map-column'], styles['column-models'])} role="list" aria-label={t('routing.models')}>
         <ColumnHead label={t('routing.models')} containerRef={containerRef} onMotion={notifyRowMotion} />
         {ghosts.map(({ key, phase }) => (
           <GhostNode
             key={key}
-            side={-1}
+            side={1}
+            routeAs="model"
+            stack
             phase={phase}
             containerRef={containerRef}
             onMotion={notifyRowMotion}
             tileRef={modelTiles.ref(GHOST)}
             title={t('routing.empty')}
             hint={t('routing.empty_hint')}
-            testId="routing-empty"
+            testId="routing-empty-model"
           />
         ))}
         {models.map(({ key, item, phase }) => (
@@ -407,27 +448,13 @@ export const RoutingMap = React.memo(function RoutingMap({
         )}
       </div>
 
-      <div className={styles['map-center']}>
-        <div ref={hubRef} className={styles['hub']} data-testid="routing-gateway">
-          <svg className={styles['orbits']} viewBox={`0 0 ${ORBIT_BOX} ${ORBIT_BOX}`} aria-hidden="true">
-            <circle className={styles['orbit-outer']} cx={ORBIT_BOX / 2} cy={ORBIT_BOX / 2} r={ORBIT_BOX / 2 - 1} />
-            <circle className={styles['orbit-inner']} cx={ORBIT_BOX / 2} cy={ORBIT_BOX / 2} r={ORBIT_BOX / 2 - 26} />
-          </svg>
-          <span className={styles['hub-glow']} aria-hidden="true" />
-          <span ref={gatewayRef} className={clsx(styles['tile'], styles['gateway'])} data-route-hub="" role="img" aria-label={t('routing.gateway')}>
-            <span ref={halos.ref(GATEWAY_NODE)} className={styles['halo']} aria-hidden="true" />
-            <span ref={washes.ref(GATEWAY_NODE)} className={styles['wash']} aria-hidden="true" />
-            <BrandArtwork shape="mark" height={30} />
-          </span>
-        </div>
-      </div>
-
       <div className={clsx(styles['map-column'], styles['column-targets'])} role="list" aria-label={t('routing.credentials')}>
         <ColumnHead label={t('routing.credentials')} containerRef={containerRef} onMotion={notifyRowMotion} />
         {ghosts.map(({ key, phase }) => (
           <GhostNode
             key={key}
             side={1}
+            routeAs="target"
             phase={phase}
             containerRef={containerRef}
             onMotion={notifyRowMotion}
@@ -475,6 +502,7 @@ function ColumnHead({ label, containerRef, onMotion }: ColumnHeadProps) {
 interface LaneProps {
   phase: PresencePhase;
   delayMs: number;
+  clientId?: string;
   modelId?: string;
   targetId?: string;
   isFailing: boolean;
@@ -482,13 +510,14 @@ interface LaneProps {
   pathRef: (element: SVGPathElement | null) => void;
 }
 
-function Lane({ phase, delayMs, modelId, targetId, isFailing, isResting = false, pathRef }: LaneProps) {
+function Lane({ phase, delayMs, clientId, modelId, targetId, isFailing, isResting = false, pathRef }: LaneProps) {
   const groupRef = React.useRef<SVGGElement>(null);
   useLaneMotion(groupRef, phase, delayMs);
   return (
     <g ref={groupRef} data-testid="routing-lane">
       <path
         ref={pathRef}
+        data-client={clientId}
         data-model={modelId}
         data-target={targetId}
         className={clsx(styles['edge'], isFailing && styles['edge-failing'], isResting && styles['edge-resting'])}
@@ -499,11 +528,13 @@ function Lane({ phase, delayMs, modelId, targetId, isFailing, isResting = false,
 
 function GhostLane({
   phase,
+  clientId,
   modelId,
   targetId,
   pathRef,
 }: {
   phase: PresencePhase;
+  clientId?: string;
   modelId?: string;
   targetId?: string;
   pathRef: (element: SVGPathElement | null) => void;
@@ -512,13 +543,15 @@ function GhostLane({
   useLaneMotion(groupRef, phase, 0);
   return (
     <g ref={groupRef}>
-      <path ref={pathRef} data-model={modelId} data-target={targetId} className={clsx(styles['edge'], styles['edge-ghost'])} />
+      <path ref={pathRef} data-client={clientId} data-model={modelId} data-target={targetId} className={clsx(styles['edge'], styles['edge-ghost'])} />
     </g>
   );
 }
 
 interface GhostNodeProps {
   side: 1 | -1;
+  routeAs: 'client' | 'model' | 'target';
+  stack?: boolean;
   phase: PresencePhase;
   containerRef: React.RefObject<HTMLElement | null>;
   onMotion: () => void;
@@ -528,20 +561,21 @@ interface GhostNodeProps {
   testId?: string;
 }
 
-function GhostNode({ side, phase, containerRef, onMotion, tileRef, title, hint, testId }: GhostNodeProps) {
+function GhostNode({ side, routeAs, stack = false, phase, containerRef, onMotion, tileRef, title, hint, testId }: GhostNodeProps) {
   const ref = React.useRef<HTMLDivElement>(null);
-  useRowMotion(ref, containerRef, { phase, away: awayFrom(side, containerRef.current), delayMs: 0, onMotion });
+  useRowMotion(ref, containerRef, { phase, away: awayFrom(side), delayMs: 0, onMotion });
   const tile = (
     <span
       ref={tileRef}
       className={clsx(styles['tile'], styles['tile-ghost'])}
-      data-route-model={side < 0 ? GHOST : undefined}
-      data-route-target={side > 0 ? GHOST : undefined}
+      data-route-client={routeAs === 'client' ? GHOST : undefined}
+      data-route-model={routeAs === 'model' ? GHOST : undefined}
+      data-route-target={routeAs === 'target' ? GHOST : undefined}
       aria-hidden="true"
     />
   );
   return (
-    <div ref={ref} className={clsx(styles['node'], styles['node-ghost'])} data-testid={testId}>
+    <div ref={ref} className={clsx(styles['node'], styles['node-ghost'], stack && styles['node-stack'])} data-testid={testId}>
       {side > 0 && tile}
       <span className={styles['row-text']}>
         <span className={styles['row-name']}>{title}</span>
@@ -575,28 +609,67 @@ interface ModelNodeProps extends TileLightProps {
   tileRef: (element: HTMLElement | null) => void;
 }
 
-function ModelNode({ row, phase, delayMs, containerRef, onMotion, tileRef, washRef, haloRef }: ModelNodeProps) {
+interface ClientNodeProps extends TileLightProps {
+  client: RoutingClientRow;
+  phase: PresencePhase;
+  delayMs: number;
+  containerRef: React.RefObject<HTMLElement | null>;
+  onMotion: () => void;
+  tileRef: (element: HTMLElement | null) => void;
+}
+
+function ClientNode({ client, phase, delayMs, containerRef, onMotion, tileRef, washRef, haloRef }: ClientNodeProps) {
   const t = useT();
   const ref = React.useRef<HTMLDivElement>(null);
-  useRowMotion(ref, containerRef, { phase, away: awayFrom(-1, containerRef.current), delayMs, onMotion });
+  useRowMotion(ref, containerRef, { phase, away: awayFrom(-1), delayMs, onMotion });
+  const agent = eventClientId(client.sample);
+  const agentName = agent ? clientProductName(agent) ?? agent : undefined;
   return (
     <div
       ref={ref}
       role="listitem"
       className={styles['node']}
+      data-testid="routing-client"
+      data-phase={phase}
+    >
+      <span className={styles['row-text']}>
+        <span className={styles['row-name']} data-tip={client.name} data-tip-overflow="">{client.name}</span>
+        <span className={styles['row-meta']}>
+          {agentName && agentName !== client.name && <span className={styles['client-agent']}>{agentName}</span>}
+          <span>{t('routing.requests_count', { count: client.requests.toLocaleString() })}</span>
+          {client.failures > 0 && <span className={styles['row-failures']}>{t('routing.failed_count', { count: client.failures })}</span>}
+        </span>
+      </span>
+      <span ref={tileRef} className={styles['tile']} data-route-client={client.id}>
+        <TileLight washRef={washRef} haloRef={haloRef} />
+        <ClientMark id={agent} category={client.sample.client_agent_category} fallback={<KeyOutlined />} />
+      </span>
+    </div>
+  );
+}
+
+function ModelNode({ row, phase, delayMs, containerRef, onMotion, tileRef, washRef, haloRef }: ModelNodeProps) {
+  const t = useT();
+  const ref = React.useRef<HTMLDivElement>(null);
+  useRowMotion(ref, containerRef, { phase, away: awayFrom(1), delayMs, onMotion });
+  return (
+    <div
+      ref={ref}
+      role="listitem"
+      className={clsx(styles['node'], styles['node-stack'])}
       data-testid="routing-model"
       data-phase={phase}
     >
+      <span ref={tileRef} className={styles['tile']} data-route-model={row.id}>
+        <TileLight washRef={washRef} haloRef={haloRef} />
+        <ModelMark model={row.name} size={20} />
+      </span>
       <span className={styles['row-text']}>
         <span className={styles['row-name']} data-tip={row.name} data-tip-overflow="">{row.name}</span>
         <span className={styles['row-meta']}>
           {t('routing.requests_count', { count: row.requests.toLocaleString() })}
           {row.failures > 0 && <span className={styles['row-failures']}>{t('routing.failed_count', { count: row.failures })}</span>}
         </span>
-      </span>
-      <span ref={tileRef} className={styles['tile']} data-route-model={row.id}>
-        <TileLight washRef={washRef} haloRef={haloRef} />
-        <ModelMark model={row.name} size={20} />
       </span>
     </div>
   );
@@ -617,7 +690,7 @@ interface TargetNodeProps extends TileLightProps {
 function TargetNode({ target, phase, delayMs, containerRef, onMotion, tileRef, nowMs, skewMs, sources, washRef, haloRef }: TargetNodeProps) {
   const t = useT();
   const ref = React.useRef<HTMLDivElement>(null);
-  useRowMotion(ref, containerRef, { phase, away: awayFrom(1, containerRef.current), delayMs, onMotion });
+  useRowMotion(ref, containerRef, { phase, away: awayFrom(1), delayMs, onMotion });
   const identity = targetIdentity(target.sample, sources);
   return (
     <div

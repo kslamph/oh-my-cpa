@@ -1,7 +1,4 @@
 .panel {
-  /* How long the gateway takes to settle once the last request on the map has gone home:
-     a slow fade, so the hub dims after the traffic rather than switching off. */
-  --motion-route-cool: 600ms;
   container: routingmap / inline-size;
   display: flex;
   flex-direction: column;
@@ -78,8 +75,8 @@
   --tile-size: 40px;
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 184px minmax(0, 1fr);
-  column-gap: clamp(40px, 6vw, 104px);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.1fr);
+  column-gap: clamp(28px, 4vw, 72px);
   align-items: center;
   min-height: 272px;
   padding: 6px 4px 10px;
@@ -195,19 +192,27 @@
   font-weight: 500;
 }
 
-/* Both columns gather on the gateway: a row is as wide as its tile and label, set against the
-   column's inner edge, so the two sides weigh the same and the gateway stays at the centre. The
-   models' labels read away from the gateway, so their column aligns on the tiles. */
-.column-models {
+/* Three layers read left to right: caller, model, credential. Callers read away from the wire,
+   credentials outward from their tiles, and the model keeps its label under its tile so both of
+   its edges stay free for the wires. */
+.column-clients {
   align-items: flex-end;
+}
+
+.column-models {
+  align-items: center;
 }
 
 .column-targets {
   align-items: flex-start;
 }
 
-.column-models .column-more {
+.column-clients .column-more {
   text-align: right;
+}
+
+.column-models .column-more {
+  text-align: center;
 }
 
 .column-more {
@@ -230,9 +235,22 @@
   min-width: 0;
 }
 
-.column-models .node {
+.column-clients .node {
   grid-template-columns: minmax(0, auto) var(--tile-size);
   text-align: right;
+}
+
+.column-models .node,
+.node-stack {
+  grid-template-columns: var(--tile-size);
+  justify-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.column-models .row-text,
+.node-stack .row-text {
+  align-items: center;
 }
 
 .tile {
@@ -312,135 +330,14 @@
   --wash-color: color-mix(in oklch, var(--danger) 18%, transparent);
 }
 
-/* ---- Gateway ---- */
-
-.map-center {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  justify-content: center;
-}
-
-/* The one tile every request passes through: a raised tile with the product's mark, two faint
-   orbits around it and a soft glow behind it that warms a little while requests are on the map.
-   It carries no caption: the mark names it, and the rows say what matters. */
-.hub {
-  --hub-size: 80px;
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 100%;
-  height: var(--hub-size);
-}
-
-.orbits {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 184px;
-  height: 184px;
-  overflow: visible;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-
-.orbits circle {
-  fill: none;
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-}
-
-.orbit-outer {
-  stroke: color-mix(in srgb, var(--fg) 7%, transparent);
-  stroke-width: 1;
-}
-
-.orbit-inner {
-  stroke: color-mix(in srgb, var(--fg) 12%, transparent);
-  stroke-width: 1;
-  stroke-dasharray: 2 7;
-  animation: orbit-turn 40s linear infinite;
-}
-
-.hub-glow {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 150px;
-  height: 150px;
-  border-radius: 50%;
-  background: radial-gradient(circle, var(--map-glow) 0%, transparent 68%);
-  opacity: 0.6;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-
-.hub-glow::after {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--map-light) 16%, transparent) 0%, transparent 64%);
-  content: '';
-  opacity: 0;
-  transition: opacity var(--motion-route-cool) ease-out;
-}
-
-.hub-busy .hub-glow::after {
-  opacity: 1;
-  transition-duration: var(--motion-base);
-}
-
-.gateway {
-  width: var(--hub-size);
-  height: var(--hub-size);
-  border-radius: var(--radius-xl);
-  /* Traffic is told by the glow behind the hub; the hub itself keeps the floating material. */
-  box-shadow: var(--shadow-float);
-}
-
-.gateway > svg {
-  width: 44%;
-  height: auto;
-}
-
-/* An empty minute: the gateway rests, with only the dot grid left lit. */
-.map-idle .gateway > svg {
-  opacity: 0.7;
-}
-
-.map-idle .hub-glow,
-.map-idle .orbit-inner {
-  opacity: 0.35;
-}
-
-@keyframes orbit-turn {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* The map's three columns need about 900px to keep a credential's state beside its
-   name. Narrower - the rail open beside a laptop window - the lanes shorten and the
-   state drops under the name, rather than the name being cut to a letter. A
-   container query, because the panel's width, not the viewport's, is the question. */
+/* The three layers need room to keep a credential's state beside its name. Narrower - the rail
+   open beside a laptop window - the wires shorten and the state drops under the name rather than
+   the name being cut to a letter. A container query, because the panel's width, not the
+   viewport's, is the question. */
 @container routingmap (max-width: 940px) {
   .map {
-    grid-template-columns: minmax(0, 1fr) 140px minmax(0, 1.15fr);
-    column-gap: 28px;
-  }
-
-  .hub {
-    --hub-size: 64px;
-  }
-
-  .orbits {
-    width: 148px;
-    height: 148px;
-  }
-
-  .hub-glow {
-    width: 120px;
-    height: 120px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) minmax(0, 1.1fr);
+    column-gap: 20px;
   }
 
   .map .row-meta {
@@ -452,72 +349,20 @@
   }
 }
 
-/* On phone and narrow half-width panels, both columns stack on the left with their tiles aligned
-   along one inner spine facing the gateway hub in a dedicated right-hand corridor: model and
-   credential names keep full legible width while every lane and travelling packet stays unobstructed. */
+/* On phones the three layers keep their order and use the full width for names: the model's
+   label already sits under its tile, leaving both wire corridors clear. */
 @container routingmap (max-width: 620px) {
   .map {
     --tile-size: 34px;
 
-    grid-template-columns: minmax(0, 1fr) 80px;
-    grid-template-rows: auto auto;
-    column-gap: 34px;
-    row-gap: 18px;
-    min-height: 216px;
-    padding: 4px 10px 6px 0;
-  }
-
-  .column-models {
-    grid-column: 1;
-    grid-row: 1;
-    align-items: flex-end;
-  }
-
-  .column-targets {
-    grid-column: 1;
-    grid-row: 2;
-    align-items: flex-end;
-  }
-
-  .column-targets .column-more {
-    text-align: right;
-  }
-
-  .column-targets .node {
-    grid-template-columns: minmax(0, auto) var(--tile-size);
-    text-align: right;
-  }
-
-  .column-targets .node > .tile {
-    order: 2;
-  }
-
-  .column-targets .row-title {
-    justify-content: flex-end;
-  }
-
-  .map-center {
-    grid-column: 2;
-    grid-row: 1 / 3;
-    align-self: center;
-  }
-
-  .hub {
-    --hub-size: 52px;
-  }
-
-  .orbits {
-    width: 92px;
-    height: 92px;
-  }
-
-  .hub-glow {
-    width: 86px;
-    height: 86px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, 1.15fr);
+    column-gap: 10px;
+    min-height: 236px;
+    padding: 4px 4px 6px 0;
   }
 
   .node {
-    gap: 10px;
+    gap: 8px;
     min-height: calc(var(--tile-size) + 6px);
   }
 }
@@ -555,6 +400,10 @@
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.client-agent {
+  margin-inline-end: 10px;
 }
 
 .row-failures {
