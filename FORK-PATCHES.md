@@ -83,6 +83,21 @@ They pair with our CPA fork (`~/goproj/CLIProxyAPI`, branch `custom`).
 - Run on 2026-11-18 for the deepseek models; the deployed OMC binary does not contain it (tool only).
 - Drop when: upstream gains a re-price action.
 
+## O6 - the caller's address, not the connector's (`local-only`, read-side)
+- CPA behind a tunnel connects from loopback and names the caller only in
+  `resolved_client_ip`, which it publishes when `server.trusted-proxies` trusts that connector
+  (`["127.0.0.1", "::1"]`, set on LXC 115 on 2026-11-18). Ingestion keeps that address in
+  `usage_events.client_ip` (`internal/usage/decode.go`, `clientAddress`), falling back to the raw
+  peer for a gateway that does not publish it.
+- Records written before that change - and queue records CPA produced before it - still hold the
+  loopback peer. The detail projection reads the last hop of their stored `x_forwarded_for` chain
+  instead (`internal/usage/client_address.go`, used by `projectUsageEventDetail`). No backfill:
+  the stored history is untouched, and the chain's rightmost entry is the one the outermost
+  trusted proxy appended, so an entry the caller wrote itself cannot win.
+- The drawer's X-Forwarded-For row keeps showing the whole chain as received.
+- Tests: `internal/usage/decode_test.go`, `internal/api/usage_events_test.go`.
+- Drop when: upstream OMC resolves the caller address itself.
+
 ## Dependency note
 `github.com/googleapis/enterprise-certificate-proxy` is bumped v0.3.21 -> v0.3.22: upstream
 retagged v0.3.21 (3 days after release) so the module no longer matches `go.sum`. Verified
