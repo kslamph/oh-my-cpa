@@ -518,7 +518,11 @@ describe('credential list row', () => {
     const onOpen = vi.fn();
     const onRename = vi.fn<CredentialActions['onRename']>(async () => true);
     const { container } = renderCredentialRow(
-      quota('codex-stale', [quotaWindow('five_hour', 40, 2)], {
+      quota('codex-stale', [
+        quotaWindow('five_hour', 40, 2),
+        { id: 'ag_req', label: 'Gemini Models · Requests', kind: 'five_hour', scope: 'group', period_hours: 5, remaining_percent: 80 },
+        { id: 'ag_tok', label: 'Gemini Models · Tokens', kind: 'five_hour', scope: 'group', period_hours: 5, remaining_percent: 60 },
+      ], {
         status: 'stale',
         observed_at_ms: NOW_MS - 8 * HOUR_MS,
         last_refresh: { attempted_at_ms: NOW_MS - 5 * 60_000, outcome: 'failed', error: 'HTTP 401: unauthorized' },
@@ -535,6 +539,11 @@ describe('credential list row', () => {
         },
       },
     );
+
+    expect(screen.getByRole('group', { name: 'Gemini Models 5-hour limit (Requests)' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Gemini Models 5-hour limit (Tokens)' })).toBeTruthy();
+    expect(screen.getByRole('meter', { name: 'Gemini Models 5-hour limit (Requests)' })).toBeTruthy();
+    expect(screen.getByRole('meter', { name: 'Gemini Models 5-hour limit (Tokens)' })).toBeTruthy();
 
     const refreshBtn = screen.getByTestId('oauth-credential-refresh');
     expect(refreshBtn.getAttribute('data-needs-refresh')).toBe('true');
@@ -725,7 +734,7 @@ describe('dashboard model panels and heatmap alignment states', () => {
         requests: number;
         priced_requests: number;
         cost_usd: number | null;
-        buckets: number[];
+        series: Array<{ t: number; tokens: number }>;
       }>,
     };
     api.on('GET', '/management/dashboard/models', () => modelsPayload);
@@ -761,7 +770,10 @@ describe('dashboard model panels and heatmap alignment states', () => {
             requests: 4,
             priced_requests: 4,
             cost_usd: 0.12,
-            buckets: [400, 800],
+            series: [
+              { t: NOW_MS - 120_000, tokens: 400 },
+              { t: NOW_MS - 60_000, tokens: 800 },
+            ],
           },
         ],
       };
@@ -831,6 +843,7 @@ describe('dashboard model panels and heatmap alignment states', () => {
       const legend = await screen.findByTestId('model-trend-legend');
       fireEvent.click(within(legend).getByRole('button', { name: /gpt-5/ }));
       expect(screen.getByRole('radiogroup', { name: t('dash.models.view_toggle_label') })).toBeTruthy();
+      expect(view.container.querySelector('.model-usage-card [data-slot="panel-head-extra"]')).toBeNull();
 
       fireEvent.click(screen.getByRole('tab', { name: t('dash.models.lens_clients') }));
       // The model ranking stays on screen, and clickable, until the client one lands. A choice made

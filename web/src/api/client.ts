@@ -3,6 +3,7 @@ import type { RoutingBoard, RoutingModels, RoutingOutcome, RoutingPlanRequest } 
 import type { ExchangeRates } from '../types/currencyDisplay';
 import type { OutboundProxyInput, OutboundProxySettings } from '../types/outboundProxy';
 import type { InsightsClientsResponse, InsightsCubeResponse, InsightsRhythmResponse } from '../types/insights';
+import type { TrendsQuotaResponse, TrendsTelemetryResponse, TrendsUsageResponse } from '../types/trends';
 import type { WarmupRunResponse, WarmupStateView, WarmupTaskInput } from '../types/warmup';
 import type { ModelCatalogRefreshResult, ModelSquareDirectory } from '../types/modelSquare';
 import type { CustomIcon } from '../types/customIcons';
@@ -480,23 +481,36 @@ export const api = {
   },
 
   async getSession(): Promise<AuthSession> {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
     let response: Response;
     try {
       response = await fetch(authUrl('/session'), {
         method: 'GET',
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
+        ...(controller ? { signal: controller.signal } : {}),
       });
     } catch (err: unknown) {
+      if (timeoutId !== null) clearTimeout(timeoutId);
       const errorMsg = err instanceof Error ? err.message : String(err);
       throw new ApiError(`Network request failed (${errorMsg}); check that the backend is running`, 0);
     }
-    if (!response.ok) {
-      const error = await readError(response);
-      if (response.status === 401) unauthorizedHandler?.();
-      throw new ApiError(error.message, response.status, error.data);
+    try {
+      if (!response.ok) {
+        const error = await readError(response);
+        // Session probes let AuthGate decide how to handle 401 under its own request generation
+        // guard so a stale/abandoned probe can never sign out a newer login.
+        throw new ApiError(error.message, response.status, error.data);
+      }
+      return await (response.json() as Promise<AuthSession>);
+    } catch (err: unknown) {
+      if (err instanceof ApiError) throw err;
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      throw new ApiError(`Network request failed (${errorMsg}); check that the backend is running`, 0);
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
     }
-    return response.json() as Promise<AuthSession>;
   },
 
   async logout(): Promise<void> {
@@ -826,6 +840,21 @@ export const api = {
     return request<InsightsClientsResponse>(`/management/insights/clients?${query}`, { method: 'GET' });
   },
 
+  /** getTrendsQuota reads every active OAuth window's cycle burn, forecast and cycle history. */
+  async getTrendsQuota(query: string, signal?: AbortSignal): Promise<TrendsQuotaResponse> {
+    return request<TrendsQuotaResponse>(`/management/trends/quota${query ? `?${query}` : ''}`, { method: 'GET', signal });
+  },
+
+  /** getTrendsUsage reads a window's cumulative net-token trajectory, its group shares and its movers. */
+  async getTrendsUsage(query: string, signal?: AbortSignal): Promise<TrendsUsageResponse> {
+    return request<TrendsUsageResponse>(`/management/trends/usage?${query}`, { method: 'GET', signal });
+  },
+
+  /** getTrendsTelemetry reads a window's streaming speed, latency percentiles, failures and substitutions. */
+  async getTrendsTelemetry(query: string, signal?: AbortSignal): Promise<TrendsTelemetryResponse> {
+    return request<TrendsTelemetryResponse>(`/management/trends/telemetry?${query}`, { method: 'GET', signal });
+  },
+
   async getClientKeyUsage(
     query: string,
   ): Promise<{ window: { from: number; to: number }; usage: ClientKeyUsageItem[] }> {
@@ -1034,8 +1063,8 @@ export const api = {
     return request<UsageEventPage>(`/usage/events${query ? `?${query}` : ''}`, { method: 'GET', signal });
   },
 
-  async getUsageEvent(id: number): Promise<UsageEventDetail> {
-    return request<UsageEventDetail>(`/usage/events/${id}`, { method: 'GET' });
+  async getUsageEvent(id: number, replay?: 'calendar'): Promise<UsageEventDetail> {
+    return request<UsageEventDetail>(`/usage/events/${id}${replay === 'calendar' ? '?replay=calendar' : ''}`, { method: 'GET' });
   },
 
   async downloadUsageEventRequestLog(id: number): Promise<Blob> {

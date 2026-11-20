@@ -153,6 +153,9 @@
   --success: #10b981;
   --warn: #f59e0b;
   --danger: #ef4444;
+  /* Semantic share mixed with `--fg` for `StatusLabel` text (`STATUS_INK_SHARE` in `palette.ts`),
+     keeping every toned chip above WCAG AA (4.5:1) on its tinted wash across all palettes. */
+  --status-ink-share: 80%;
   /* The request duration ramp's two stops, mixed in OKLCH by the browser: green at an instant,
      orange from a minute on, every wait in between on the way. Red is deliberately absent - a slow
      request is slow, not broken, and the danger hue belongs to failures. The stops are solved as a
@@ -467,6 +470,7 @@
   --success: #059669;
   --warn: #b45309;
   --danger: #dc2626;
+  --status-ink-share: 65%;
   --timing-green: #057451;
   --timing-orange: #952e02;
   /* The same two hues read as their darker steps on a light page; a saturated
@@ -996,8 +1000,8 @@ h1, h2, h3, h4 { font-family: inherit; }
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 18px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--notice-tone) 12%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--notice-tone) 10%, transparent);
@@ -1007,7 +1011,7 @@ h1, h2, h3, h4 { font-family: inherit; }
   line-height: 1;
   white-space: nowrap;
 }
-.omc-notice-icon { display: inline-flex; font-size: var(--text-sm); }
+.omc-notice-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; font-size: var(--text-sm); }
 .omc-notice-body { flex: 1 1 0; min-width: 0; }
 .omc-notice-title { overflow-wrap: anywhere; }
 .omc-notice-detail {
@@ -1097,28 +1101,74 @@ h1, h2, h3, h4 { font-family: inherit; }
 .panel-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel-title-extra { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; }
 
-/* A state as pip + word (`StatusLabel`). The word keeps the reading ink; the pip alone carries tone. */
+/* A state as a tinted chip led by a 6px pip (`StatusLabel`): soft semantic wash without an inset
+   rim, matching pip and tone ink, on the console's shared chip geometry (22px high, 20px small,
+   `--radius-sm`, weight 500) so states across lists, drawers, cards and toolbars speak one visual
+   language. */
 .status-label {
+  --status-tone: var(--fg-2);
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--fg-2);
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  color: var(--status-tone);
   font-size: var(--text-sm);
-  line-height: 1.4;
+  font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+.status-label.is-small {
+  height: 20px;
+  padding: 0 7px;
+  gap: 5px;
+  font-size: var(--text-xs);
 }
 .status-label-pip {
   flex-shrink: 0;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--meta);
+  background: var(--status-tone);
 }
-.status-label.is-success .status-label-pip { background: var(--success); }
-.status-label.is-warn .status-label-pip { background: var(--warn); }
-.status-label.is-danger .status-label-pip { background: var(--danger); }
-.status-label.is-accent .status-label-pip { background: var(--accent); }
-.status-label.is-neutral { color: var(--muted); }
+.status-label.is-small .status-label-pip {
+  width: 5px;
+  height: 5px;
+}
+.status-label.is-neutral .status-label-pip {
+  background: var(--muted);
+}
+.status-label-text {
+  min-width: 0;
+  overflow: hidden;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+}
+.status-label-trailing {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  margin-inline-start: -2px;
+  font-size: var(--text-xs);
+  opacity: 0.78;
+}
+.status-label.is-success { --status-tone: var(--success); }
+.status-label.is-warn { --status-tone: var(--warn); }
+.status-label.is-danger { --status-tone: var(--danger); }
+.status-label.is-accent { --status-tone: var(--accent); }
+.status-label.is-success,
+.status-label.is-warn,
+.status-label.is-danger,
+.status-label.is-accent {
+  background: color-mix(in srgb, var(--status-tone) 12%, transparent);
+  color: color-mix(in srgb, var(--status-tone) var(--status-ink-share), var(--fg));
+}
 
 /* EmptyState (components/common/EmptyState.tsx). A centred column: the mark, the state, one
    further line, one action. The mark is the rows that are not there - three rules from the border
@@ -1421,16 +1471,16 @@ body.is-row-dragging, body.is-row-dragging * { cursor: grabbing !important; user
    stronger, drawn inside, so the chip has a crisp material rim without a second colour. The tone
    sets one custom property and the ink, tint and rim are mixed from it, so a caller that brings its
    own colour (a provider family's brand) sets the same property and nothing else. Every chip in
-   the console - labels, counts, value chips - shares the two geometries here: 22px (or 18px
-   small), 7px (6px) inline padding, the `sm` corner and the medium weight. */
+   the console - labels, counts, value chips - shares the two geometries here: 22px (or 20px
+   small), 8px (7px) inline padding, the `sm` corner and the medium weight. */
 .tag {
   --tag-tone: var(--fg-2);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   box-sizing: border-box;
   height: 22px;
-  padding: 0 7px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--fg) 6%, transparent);
@@ -1445,8 +1495,9 @@ body.is-row-dragging, body.is-row-dragging * { cursor: grabbing !important; user
   vertical-align: middle;
 }
 .tag.is-small {
-  height: 18px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 7px;
+  gap: 4px;
   font-size: var(--text-xs);
 }
 .tag.is-success { --tag-tone: var(--success); }
@@ -1456,7 +1507,24 @@ body.is-row-dragging, body.is-row-dragging * { cursor: grabbing !important; user
 .tag.is-success, .tag.is-warn, .tag.is-danger, .tag.is-accent {
   background: color-mix(in srgb, var(--tag-tone) 12%, transparent);
 }
-.tag-icon { display: inline-flex; font-size: var(--text-sm); }
+.tag-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+/* Brand marks rendered inside a chip (such as provider marks shared with 16px menus) fit the chip's
+   inner height so artwork never crowds the chip's top or bottom edge. */
+.tag-icon > :is(img, svg, [data-remote-image]) {
+  max-width: 14px;
+  max-height: 14px;
+}
+.tag.is-small .tag-icon > :is(img, svg, [data-remote-image]) {
+  max-width: 12px;
+  max-height: 12px;
+}
 /* EffortTag (components/common/Tag.tsx): the level's step on the effort scale inks and tints the tag. */
 .effort-tag {
   --effort-hue: var(--fg-2);
@@ -1787,10 +1855,12 @@ input:focus-visible, textarea:focus-visible { outline: none; }
    same element to the rail and to the sidebar-visibility dialog, so the glyph box belongs to the
    logo itself rather than to the rail that first drew it. */
 .app-menu-plugin-logo { width: 16px; height: 16px; flex: none; }
-/* An available update marks the entry with a `--warn` dot just outside the icon's corner,
-   where it touches neither the glyph nor the row's hover fill. */
-.app-menu .app-menu-flagged-icon { position: relative; display: inline-flex; align-items: center; flex: none; }
-.app-menu .app-menu-update-dot { position: absolute; top: -3px; inset-inline-end: -4px; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+/* AttentionDot: a dot that asks for a look, inline beside a label or pinned to a mark's corner by
+   FlaggedMark, just outside the glyph and the row's hover fill. */
+.attention-dot { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+.attention-dot[data-tone='danger'] { background: var(--danger); }
+.flagged-mark { position: relative; display: inline-flex; align-items: center; flex: none; }
+.flagged-mark > .attention-dot { position: absolute; top: -3px; inset-inline-end: -4px; }
 /* Stands in for every page while the gateway is older than CPA v8. The steps read
    left-aligned under the centred result, like instructions rather than a slogan. */
 .cpa-blocked { max-width: 680px; margin: 48px auto; padding: 0 16px; }
@@ -1826,7 +1896,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 /* The demonstration's marker. It borrows the credential card's own badge language -
    accent text on the surface with a border edge - rather than introducing a hue, so it
    reads as one more label in the shell instead of as an alert. */
-.demo-chip { border: 0; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font-size: var(--text-xs); font-weight: 500; }
+.demo-chip { border: 0; display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font-size: var(--text-xs); font-weight: 500; line-height: 1; }
 /* The page's one scroller is also its content's containing block. An absolutely positioned element
    with no positioned ancestor - a visually hidden label - would otherwise escape this clip and lengthen
    the document, which the shell's `overflow: hidden` stops the reader scrolling but not a script: a
@@ -2826,6 +2896,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
   color: var(--muted);
   margin-top: 4px;
   line-height: 1.5;
+  overflow-wrap: break-word;
 }
 
 .settings-toggle-control {
