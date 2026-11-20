@@ -229,9 +229,9 @@ export interface RoutingModel {
   hiddenTargets: number;
 }
 
-export const MAX_DRAWN_CLIENTS = 4;
-export const MAX_DRAWN_MODELS = 4;
-export const MAX_DRAWN_TARGETS = 4;
+export const MAX_DRAWN_CLIENTS = 10;
+export const MAX_DRAWN_MODELS = 10;
+export const MAX_DRAWN_TARGETS = 10;
 
 /**
  * Builds what the panel draws from the window's attempts.

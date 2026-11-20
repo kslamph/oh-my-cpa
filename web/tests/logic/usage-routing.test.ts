@@ -127,7 +127,7 @@ test('client rows use the same name order and volume limit as models', () => {
     }
   }
   const model = buildRoutingModel(records, [], NOW);
-  assert.equal(model.clients.length, MAX_DRAWN_CLIENTS);
+  assert.equal(model.clients.length, 10);
   assert.equal(model.hiddenClients, 1);
   assert.ok(!model.clients.some((client) => client.name === 'sk-••••0'));
   assert.deepEqual(model.clients.map((client) => client.name), [...model.clients.map((client) => client.name)].sort());
@@ -141,7 +141,7 @@ test('rows keep their order by name while volume decides only which are drawn', 
     for (let call = 0; call <= index; call++) records.push(event(++id, { model: `model-${index}` }));
   }
   const model = buildRoutingModel(records, [], NOW);
-  assert.equal(model.models.length, MAX_DRAWN_MODELS);
+  assert.equal(model.models.length, 10);
   assert.equal(model.hiddenModels, 1);
   assert.ok(!model.models.some((row) => row.name === 'model-0'));
   assert.deepEqual(model.models.map((row) => row.name), [...model.models.map((row) => row.name)].sort());
@@ -154,7 +154,10 @@ test('a resting credential is always drawn, and its cooldown ends on the clock',
   }
   records.push(event(100, { auth_index: 'resting', failed: true, fail_status_code: 429 }));
   const cooldown = { auth_index: 'resting', provider: 'codex', status_code: 429, quota_exceeded: false, until_at_ms: NOW + 5_000 };
-  const resting = buildRoutingModel(records, [cooldown], NOW).targets.find((target) => target.id === 'auth:resting');
+  const model = buildRoutingModel(records, [cooldown], NOW);
+  assert.equal(model.targets.length, 10);
+  assert.equal(model.hiddenTargets, 2);
+  const resting = model.targets.find((target) => target.id === 'auth:resting');
   assert.equal(resting?.cooldown?.until_at_ms, NOW + 5_000);
   const later = buildRoutingModel(records, [cooldown], NOW + 6_000);
   assert.equal(later.targets.find((target) => target.id === 'auth:resting')?.cooldown, undefined);
