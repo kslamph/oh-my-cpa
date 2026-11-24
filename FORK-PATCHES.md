@@ -4,7 +4,7 @@ What this fork carries on top of upstream `WizisCool/oh-my-cpa`, and how to keep
 alive across upstream syncs. Upstream never touches this file, so it never conflicts.
 
 Remotes: `origin` = `kslamph/oh-my-cpa` (this fork), `upstream` = `WizisCool/oh-my-cpa`.
-Deploy branch: **`feat/api-key-model-access`**. Base: upstream `main` at v0.4.7 (`4ba8793d`).
+Deploy branch: **`feat/api-key-model-access`**. Determine the current upstream base from Git and the running production build from the operations record; they can differ.
 
 This fork replaced our CPA-Manager-Plus (CPAM) fork on LXC 115. The patches below are the
 CPAM patches (see `~/goproj/CPA-Manager-Plus/FORK-PATCHES.md`) that OMC did not already have.
@@ -103,24 +103,40 @@ They pair with our CPA fork (`~/goproj/CLIProxyAPI`, branch `custom`).
 retagged v0.3.21 (3 days after release) so the module no longer matches `go.sum`. Verified
 against sum.golang.org. Drop when upstream OMC's own go.sum moves past v0.3.21.
 
-## Upstream sync procedure
-1. `git fetch upstream --tags`; `git checkout feat/api-key-model-access`; `git merge upstream/main`.
-2. Resolve conflicts per the hotspot notes; do not take "theirs" wholesale on O1 files.
-3. `pnpm openapi:generate` if DTOs changed; `pnpm test:fast`, `pnpm test:components`, `go vet ./...`.
-4. Re-check CPA compatibility: `access.api-key-model-access` round trip, the observation endpoint.
+## O7 - layered live routing graph (`local-only`)
+- The Dashboard groups live routing as client → requested model → provider. Keep the shared event derivation, graph, skeleton and labels together. Verify the graph and its logic tests when upstream changes Dashboard layout, usage events or translations.
+
+## O8 - exclude HTTP 499 client aborts from provider health (`local-only`)
+- Migration `072_usage_facts_client_aborts.sql` adds `client_aborts` to `usage_facts_15m`, `usage_facts_daily` and `usage_facts_local_daily` (no historical backfill; old rows default to `0`).
+- `internal/repository/usage_facts.go` counts `failed = 1 AND fail_status_code = 499` into `client_aborts`; `QueryUsageProviderBuckets` exposes it on `UsageProviderBucketRow`; `foldProviderTraffic` (`internal/api/management_dashboard_providers.go`) subtracts `ClientAborts` from both `total` and `failure` so `GET /api/v1/management/dashboard/providers` (both the Dashboard Providers panel and Providers page `TrafficCell`) ignores client-initiated aborts without affecting Usage Events, Trends, or Dashboard KPI totals.
+- Tests: `TestUsageFactsTrackClientAborts` (`internal/repository/usage_facts_test.go`), `TestFoldProviderTrafficExcludesClientAborts` and `TestDashboardProvidersExcludesClientAbortsHTTP` (`internal/api/management_dashboard_providers_test.go`).
+
+## Upstream release sync
+
+1. Start from a clean local deploy-branch tip, including unpublished fork commits. Check the official GitHub release (stable, not draft or prerelease), read every skipped release's notes, and review CPA requirements, database migrations and all changed fork paths. Check the pinned dependency workaround above before dropping it.
+2. Fetch only the selected tag from `upstream`, record its peeled commit, and verify it descends from the previously integrated upstream commit. Do not use `main`, a floating image tag, or rewrite the published fork branch. For example, with `TAG` set to the reviewed release:
+
+   ```bash
+   timeout 60 git fetch --no-tags upstream "refs/tags/$TAG:refs/tags/$TAG"
+   git rev-parse "$TAG^{commit}"
+   git switch -c "sync/$TAG" feat/api-key-model-access
+   git merge --no-ff --no-commit "$TAG"
+   ```
+
+3. Preserve each applicable patch above. Treat overlapping routes, policy, config writes, quota, usage projections and locale keys as semantic review points even when Git auto-merges. Regenerate Swagger from merged source (`pnpm openapi:generate`); do not hand-merge generated JSON. Review ACL rename/delete, CPA quota observations, plugin reset cards, caller IP, routing graph, import and repricing tests. Do not rerun operator data tools against production for a release.
+4. Install pinned dependencies (`pnpm install --frozen-lockfile`), then run `pnpm verify`, `pnpm lint:go`, `pnpm verify:build` and `pnpm verify:browser:smoke` against fake CPA. Stop on a failed prerequisite. If browser smoke builds again, reuse the verified native artifact via `OMCPA_BROWSER_BINARY` where practical. Commit and promote only with operator authorization; promote the exact tested revision by fast-forward, never a second independently resolved merge. Pushing is separate.
+5. Build a native fork binary from that clean committed revision. Record the fork version (`<upstream-tag>-custom.<n>`), full fork and upstream SHAs, build time, and artifact SHA-256. Never replace an existing custom version with different source. Deploy only with explicit authorization using the private runbook below.
 
 ## Release build (static, pure Go; the web bundle is embedded)
 ```bash
 pnpm install --frozen-lockfile
 pnpm build   # builds the web bundle and syncs it into internal/web/dist (scripts/sync-web-dist.mjs)
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-  -ldflags "-s -w -X github.com/oh-my-cpa/oh-my-cpa/internal/config.BuildVersion=v0.4.7-custom.1 \
+  -ldflags "-s -w -X github.com/oh-my-cpa/oh-my-cpa/internal/config.BuildVersion=${VERSION:?set the reviewed fork version} \
   -X github.com/oh-my-cpa/oh-my-cpa/internal/config.BuildCommit=$(git rev-parse --short=12 HEAD) \
   -X github.com/oh-my-cpa/oh-my-cpa/internal/config.BuiltAt=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   -o bin/oh-my-cpa ./cmd/oh-my-cpa
 ```
 
 ## Deploy
-Production is Proxmox LXC 115 (`ssh -J cloudai root@10.10.60.12`); runbook and host record are in
-`~/devops/docs` (`runbooks/cpa-deploy.md`, `providers/cpa-lxc.md`). OMC and CPAM must never run
-together: both consume CPA's usage queue and would race on it.
+Production is LXC 115. The OMC-only deployment runbook is `~/devops/docs/runbooks/omcpa-deploy.md`; it owns host preflight, backup, migration rehearsal, health checks and rollback. The separate CPA deploy runbook is for gateway changes. OMC and CPAM must never consume the same CPA usage queue concurrently.

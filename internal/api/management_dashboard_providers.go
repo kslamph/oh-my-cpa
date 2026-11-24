@@ -127,15 +127,18 @@ func foldProviderTraffic(rows []repository.UsageProviderBucketRow) ([]dashboardP
 		buckets        map[int64]*dashboardTrafficBucket
 	}
 	add := func(acc *accumulator, row repository.UsageProviderBucketRow) {
-		acc.total += row.Requests
-		acc.failure += row.Failures
+		aborts := min(max(row.ClientAborts, 0), min(row.Requests, row.Failures))
+		requests := row.Requests - aborts
+		failures := row.Failures - aborts
+		acc.total += requests
+		acc.failure += failures
 		bucket, ok := acc.buckets[row.StartMS]
 		if !ok {
 			bucket = &dashboardTrafficBucket{StartMS: row.StartMS}
 			acc.buckets[row.StartMS] = bucket
 		}
-		bucket.Total += row.Requests
-		bucket.Failure += row.Failures
+		bucket.Total += requests
+		bucket.Failure += failures
 	}
 	groups := make(map[string]*accumulator)
 	credentialGroups := make(map[string]*accumulator)

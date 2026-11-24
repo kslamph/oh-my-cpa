@@ -172,6 +172,7 @@ var usageFactMeasures = []string{
 	"costed_requests", "canonical_requests", "unresolved_accounting_requests",
 	"raw_input_tokens", "raw_output_tokens", "raw_total_tokens",
 	"prompt_tokens", "completion_tokens", "effective_cache_read_tokens", "effective_total_tokens",
+	"client_aborts",
 }
 
 // usageClientFactMeasures lists the additive columns rolled into usage_client_facts_*.
@@ -193,6 +194,7 @@ var usageClientFactProjection = func() string {
 		"costed_requests", "requests", "0",
 		"0", "0", "0",
 		"prompt_tokens", "completion_tokens", "effective_cache_read_tokens", "effective_total_tokens",
+		"0",
 	}
 	columns := make([]string, len(sources))
 	for index, source := range sources {
@@ -214,11 +216,12 @@ func buildStagedUsageEventsArm(keySelect, keyPass, alignedExpr, indexClause, whe
 		       (pricing_status = 'priced') AS priced_requests, (cost_nanos IS NOT NULL) AS costed_requests,
 		       _isc AS canonical_requests, _iur AS unresolved_accounting_requests,
 		       raw_input_tokens, raw_output_tokens, raw_total_tokens,
-		       _pr AS prompt_tokens, _comp AS completion_tokens, _cr AS effective_cache_read_tokens, ` + stageTotalExpr + ` AS effective_total_tokens
+		       _pr AS prompt_tokens, _comp AS completion_tokens, _cr AS effective_cache_read_tokens, ` + stageTotalExpr + ` AS effective_total_tokens,
+		       (failed = 1 AND fail_status_code = 499) AS client_aborts
 		FROM (
 			WITH s1 AS MATERIALIZED (
 				SELECT ` + keySelect + alignedExpr + ` AS aligned,
-				       failed, input_tokens, output_tokens, reasoning_tokens,
+				       failed, fail_status_code, input_tokens, output_tokens, reasoning_tokens,
 				       cached_tokens, cache_read_tokens, cache_creation_tokens, total_tokens,
 				       latency_ms, ttft_ms, cost_nanos, pricing_status,
 				       CASE WHEN token_accounting IS NULL THEN 0 ELSE COALESCE(json_extract(token_accounting, '$.raw_tokens.input_tokens'), 0) END AS raw_input_tokens,
@@ -445,6 +448,8 @@ type UsageMeasures struct {
 	PricedRequests int64
 	// CostedRequests counts requests that carry a stored cost.
 	CostedRequests int64
+	// ClientAborts counts failed requests ended by HTTP 499 (client closed request).
+	ClientAborts int64
 }
 
 func (m *UsageMeasures) add(other UsageMeasures) {
@@ -452,6 +457,7 @@ func (m *UsageMeasures) add(other UsageMeasures) {
 	m.CostNanos += other.CostNanos
 	m.PricedRequests += other.PricedRequests
 	m.CostedRequests += other.CostedRequests
+	m.ClientAborts += other.ClientAborts
 	m.Accounting.CanonicalRequests += other.Accounting.CanonicalRequests
 	m.Accounting.UnresolvedRequests += other.Accounting.UnresolvedRequests
 	m.Accounting.RawInputTokens += other.Accounting.RawInputTokens
@@ -479,6 +485,7 @@ func (m *UsageMeasures) subtractClamped(other UsageMeasures) {
 	m.CostNanos = max(0, m.CostNanos-other.CostNanos)
 	m.PricedRequests = max(0, m.PricedRequests-other.PricedRequests)
 	m.CostedRequests = max(0, m.CostedRequests-other.CostedRequests)
+	m.ClientAborts = max(0, m.ClientAborts-other.ClientAborts)
 	m.Accounting.CanonicalRequests = max(0, m.Accounting.CanonicalRequests-other.Accounting.CanonicalRequests)
 	m.Accounting.UnresolvedRequests = max(0, m.Accounting.UnresolvedRequests-other.Accounting.UnresolvedRequests)
 	m.Accounting.RawInputTokens = max(0, m.Accounting.RawInputTokens-other.Accounting.RawInputTokens)
@@ -984,7 +991,7 @@ func fillUsageMeasureTargets(dst []any, measures *UsageMeasures) {
 	dst[15], dst[16] = &measures.Accounting.CanonicalRequests, &measures.Accounting.UnresolvedRequests
 	dst[17], dst[18], dst[19] = &measures.Accounting.RawInputTokens, &measures.Accounting.RawOutputTokens, &measures.Accounting.RawTotalTokens
 	dst[20], dst[21], dst[22] = &measures.Accounting.PromptTokens, &measures.Accounting.CompletionTokens, &measures.Accounting.EffectiveCacheReadTokens
-	dst[23] = &measures.Accounting.EffectiveTotalTokens
+	dst[23], dst[24] = &measures.Accounting.EffectiveTotalTokens, &measures.ClientAborts
 }
 
 // ClientKeyFilter narrows a read to one client key fingerprint, or to nothing
@@ -1223,7 +1230,7 @@ func (r *Repository) AggregateUsageFacts(ctx context.Context, batchSize int) (in
 			       generate,
 			       CASE WHEN generate = 1 THEN CASE WHEN client_agent = '' THEN 'unknown' ELSE client_agent END ELSE '' END AS client_agent,
 			       CASE WHEN generate = 1 THEN client_prefix ELSE '' END AS client_prefix,
-			       failed, input_tokens, output_tokens, reasoning_tokens,
+			       failed, fail_status_code, input_tokens, output_tokens, reasoning_tokens,
 			       cached_tokens, cache_read_tokens, cache_creation_tokens, total_tokens,
 			       latency_ms, ttft_ms, cost_nanos, pricing_status,
 			       CASE WHEN token_accounting IS NULL THEN 0 ELSE COALESCE(json_extract(token_accounting, '$.raw_tokens.input_tokens'), 0) END AS raw_input_tokens,
@@ -1242,7 +1249,8 @@ func (r *Repository) AggregateUsageFacts(ctx context.Context, batchSize int) (in
 		       SUM(COALESCE(cost_nanos, 0)), SUM(pricing_status = 'priced'), SUM(cost_nanos IS NOT NULL),
 		       SUM(_isc), SUM(_iur),
 		       SUM(raw_input_tokens), SUM(raw_output_tokens), SUM(raw_total_tokens),
-		       SUM(_pr), SUM(_comp), SUM(_cr), SUM(`+stageTotalExpr+`)
+		       SUM(_pr), SUM(_comp), SUM(_cr), SUM(`+stageTotalExpr+`),
+		       SUM(failed = 1 AND fail_status_code = 499)
 		FROM (
 			SELECT *, `+stagePromptFromPBCompExpr+` AS _pr
 			FROM (

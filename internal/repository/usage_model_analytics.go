@@ -123,6 +123,7 @@ type UsageProviderBucketRow struct {
 	StartMS         int64
 	Requests        int64
 	Failures        int64
+	ClientAborts    int64
 }
 
 // QueryUsageProviderBuckets aggregates the requested window, [fromMS, toMS], per provider and
@@ -149,7 +150,7 @@ func (r *Repository) QueryUsageProviderBuckets(ctx context.Context, instanceID s
 	for _, fact := range facts.Rows {
 		result = append(result, UsageProviderBucketRow{
 			Provider: fact.Keys[0], CredentialIndex: fact.Keys[1], StartMS: fact.StartMS,
-			Requests: fact.Requests, Failures: fact.Failures,
+			Requests: fact.Requests, Failures: fact.Failures, ClientAborts: fact.ClientAborts,
 		})
 	}
 	return result, facts.BucketMS, nil

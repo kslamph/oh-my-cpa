@@ -224,3 +224,92 @@ func TestDashboardProvidersWindowAggregation(t *testing.T) {
 	}
 	testkit.Golden(t, "testdata/golden/dashboard-providers/window.golden.json", actual)
 }
+
+func TestFoldProviderTrafficExcludesClientAborts(t *testing.T) {
+	providers, credentials := foldProviderTraffic([]repository.UsageProviderBucketRow{
+		{Provider: "codex", StartMS: 1000, Requests: 10, Failures: 4, ClientAborts: 3},
+		{Provider: "abort-only", StartMS: 1000, Requests: 2, Failures: 2, ClientAborts: 2},
+		{Provider: "codex", CredentialIndex: "key-1", StartMS: 1000, Requests: 5, Failures: 2, ClientAborts: 2},
+		{Provider: "codex", CredentialIndex: "key-abort-only", StartMS: 1000, Requests: 3, Failures: 3, ClientAborts: 3},
+	})
+
+	byID := make(map[string]dashboardProviderTraffic, len(providers))
+	for _, item := range providers {
+		byID[item.ID] = item
+	}
+	codex := byID["codex"]
+	if codex.Total != 7 || codex.Success != 6 || codex.Failure != 1 {
+		t.Fatalf("codex = %+v, want total=7 success=6 failure=1", codex)
+	}
+	if codex.SuccessRate == nil || *codex.SuccessRate != float64(6)/float64(7)*100 {
+		t.Fatalf("codex rate = %v, want 6/7*100", codex.SuccessRate)
+	}
+	if len(codex.Buckets) != 1 || codex.Buckets[0].Total != 7 || codex.Buckets[0].Failure != 1 {
+		t.Fatalf("codex buckets = %+v, want 1 bucket with total=7 failure=1", codex.Buckets)
+	}
+
+	abortOnly := byID["abort-only"]
+	if abortOnly.Total != 0 || abortOnly.Success != 0 || abortOnly.Failure != 0 || abortOnly.SuccessRate != nil || len(abortOnly.Buckets) != 0 {
+		t.Fatalf("abort-only = %+v, want idle row with nil rate and no buckets", abortOnly)
+	}
+
+	credByIndex := make(map[string]dashboardCredentialTraffic, len(credentials))
+	for _, item := range credentials {
+		credByIndex[item.AuthIndex] = item
+	}
+	key1 := credByIndex["key-1"]
+	if key1.Total != 3 || key1.Failure != 0 || len(key1.Buckets) != 1 || key1.Buckets[0].Total != 3 || key1.Buckets[0].Failure != 0 {
+		t.Fatalf("key-1 = %+v, want total=3 failure=0", key1)
+	}
+	keyAbortOnly := credByIndex["key-abort-only"]
+	if keyAbortOnly.Total != 0 || keyAbortOnly.Failure != 0 || len(keyAbortOnly.Buckets) != 0 {
+		t.Fatalf("key-abort-only = %+v, want total=0 failure=0 and no buckets", keyAbortOnly)
+	}
+}
+
+func TestDashboardProvidersExcludesClientAbortsHTTP(t *testing.T) {
+	client, baseURL, repo := startDashboardTestServer(t, nil)
+	baseTime := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	events := []usage.Event{
+		{
+			InstanceID:  "default",
+			EventKey:    "p-ok",
+			Provider:    "opencode-go",
+			Model:       "glm-5",
+			TimestampMS: baseTime.UnixMilli(),
+			Failed:      false,
+		},
+		{
+			InstanceID:     "default",
+			EventKey:       "p-abort",
+			Provider:       "opencode-go",
+			Model:          "glm-5",
+			TimestampMS:    baseTime.Add(time.Minute).UnixMilli(),
+			Failed:         true,
+			FailStatusCode: 499,
+		},
+	}
+	if _, err := repo.InsertUsageEvents(context.Background(), events); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AggregateUsageFacts(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+
+	query := fmt.Sprintf("?from=%d&to=%d", baseTime.Add(-time.Minute).UnixMilli(), baseTime.Add(10*time.Minute).UnixMilli())
+	resp, body := getJSON(t, client, baseURL+providersDashboardPath+query)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", resp.StatusCode, body)
+	}
+	var payload dashboardProvidersResponse
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Providers) != 1 {
+		t.Fatalf("providers = %+v, want 1", payload.Providers)
+	}
+	got := payload.Providers[0]
+	if got.ID != "opencode-go" || got.Total != 1 || got.Success != 1 || got.Failure != 0 || got.SuccessRate == nil || *got.SuccessRate != 100 {
+		t.Fatalf("provider = %+v, want opencode-go total=1 success=1 failure=0 rate=100", got)
+	}
+}

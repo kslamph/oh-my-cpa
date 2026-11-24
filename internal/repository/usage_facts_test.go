@@ -565,3 +565,60 @@ func TestCalendarBucketsFollowTheWallClock(t *testing.T) {
 		t.Fatalf("localMidnight on Havana spring-forward = %v, want 2026-03-08 01:00", havanaStart)
 	}
 }
+
+func TestUsageFactsTrackClientAborts(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, fmt.Sprintf("file:memdb_usage_%d?mode=memory&cache=shared", usageDSNCounter.Add(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	repo := New(db)
+	if _, err := db.SQL.Exec(`INSERT INTO cpa_instances (id, name, base_url, usage_addr, management_key_ciphertext, management_key_nonce, status, created_at, updated_at)
+		VALUES ('default', 'Default', 'http://127.0.0.1:8317', '127.0.0.1:8317', x'00', x'00', 'unknown', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+
+	base := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	type rowSpec struct {
+		key        string
+		ts         int64
+		failed     int
+		statusCode int
+	}
+	for _, spec := range []rowSpec{
+		{key: "ok-1", ts: base.UnixMilli(), failed: 0, statusCode: 0},
+		{key: "abort-499", ts: base.Add(time.Minute).UnixMilli(), failed: 1, statusCode: 499},
+		{key: "err-502", ts: base.Add(2 * time.Minute).UnixMilli(), failed: 1, statusCode: 502},
+		// Non-failed row with 499 status must not be counted as an abort.
+		{key: "non-failed-499", ts: base.Add(3 * time.Minute).UnixMilli(), failed: 0, statusCode: 499},
+	} {
+		if _, err := repo.SQL().Exec(`
+			INSERT INTO usage_events (instance_id, event_key, api_group_key, provider, auth_type, model, auth_index, timestamp_ms, created_at_ms, failed, fail_status_code)
+			VALUES ('default', ?, 'k1', 'codex', 'oauth', 'gpt-5', '', ?, ?, ?, ?)`,
+			spec.key, spec.ts, spec.ts, spec.failed, spec.statusCode); err != nil {
+			t.Fatalf("insert %s: %v", spec.key, err)
+		}
+	}
+
+	check := func(phase string) {
+		t.Helper()
+		rows, _, err := repo.QueryUsageProviderBuckets(ctx, "default", base.UnixMilli(), base.Add(10*time.Minute).UnixMilli(), QuarterHourBucketMS)
+		if err != nil {
+			t.Fatalf("%s: %v", phase, err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("%s: rows = %+v, want 1", phase, rows)
+		}
+		got := rows[0]
+		if got.Requests != 4 || got.Failures != 2 || got.ClientAborts != 1 {
+			t.Fatalf("%s: got requests=%d failures=%d client_aborts=%d, want 4/2/1", phase, got.Requests, got.Failures, got.ClientAborts)
+		}
+	}
+
+	check("unfolded usage_events")
+	if _, err := repo.AggregateUsageFacts(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	check("folded usage_facts_15m")
+}

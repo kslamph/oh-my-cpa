@@ -2022,8 +2022,24 @@ func TestMigration070RepairsCodexDesktopClientAgentAndMergesRollups(t *testing.T
 	}
 
 	repo := New(db)
-	if folded, err := repo.AggregateUsageFacts(ctx, 100); err != nil || folded != 4 {
-		t.Fatalf("AggregateUsageFacts pre-070 = %d err=%v", folded, err)
+	// Seed pre-070 client rollup rows directly rather than calling the current
+	// AggregateUsageFacts, whose schema assumes later migrations on usage_facts_*.
+	for _, table := range []string{"usage_client_facts_15m", "usage_client_facts_daily"} {
+		if _, err := db.SQL.ExecContext(ctx, `
+			INSERT INTO `+table+` (
+				instance_id, bucket_start_ms, api_group_key, model, model_alias, auth_index, provider, auth_type,
+				client_agent, client_prefix, retained_requests, requests, prompt_tokens, completion_tokens, effective_total_tokens
+			) VALUES
+				('default', ?, 'hmac:k1', 'gpt-5', '', '', 'codex', '', 'codex', 'Codex', 1, 1, 100, 50, 150),
+				('default', ?, 'hmac:k1', 'gpt-5', '', '', 'codex', '', 'codex-cli', 'Codex', 1, 1, 200, 80, 280),
+				('default', ?, 'hmac:k1', 'gpt-5', '', '', 'codex', '', 'codex_chatgpt_desktop', 'codex_chatgpt_desktop', 1, 1, 50, 10, 60),
+				('default', ?, 'hmac:k1', 'gpt-5', '', '', 'codex', '', 'codex-cli', 'codex_cli_rs', 1, 1, 300, 100, 400)`,
+			dayStart, dayStart, dayStart, dayStart); err != nil {
+			t.Fatalf("seed %s pre-070: %v", table, err)
+		}
+	}
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE usage_aggregation_checkpoints SET last_usage_event_id = (SELECT MAX(id) FROM usage_events) WHERE name = 'facts'`); err != nil {
+		t.Fatalf("advance pre-070 facts checkpoint: %v", err)
 	}
 	if _, err := db.SQL.ExecContext(ctx, `
 		INSERT INTO usage_events (
