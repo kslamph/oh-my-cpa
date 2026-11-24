@@ -16,11 +16,10 @@
   display: block;
   color: var(--fg-2);
   font-size: var(--text-sm);
-  margin-bottom: 6px;
   font-weight: 500;
 }
 
-.selector-wrap {
+.field {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -293,6 +292,8 @@
 
 .device-code {
   border: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: var(--text-xl);
   font-weight: 700;

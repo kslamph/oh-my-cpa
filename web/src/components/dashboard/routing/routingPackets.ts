@@ -149,6 +149,7 @@ export function createPacketPlayer(stage: PacketStage) {
   });
 
   const glow = (element: HTMLElement, peak: number) => {
+    if (typeof element.animate !== 'function') return;
     const now = performance.now();
     const from = currentGlowOpacity(glowTracks.get(element), now);
     const targetPeak = Math.max(from, peak);
@@ -179,7 +180,7 @@ export function createPacketPlayer(stage: PacketStage) {
 
   const measurePath = (path: SVGPathElement): PathGeometryCache | null => {
     const d = path.getAttribute('d') ?? '';
-    if (!d) return null;
+    if (!d || typeof path.getTotalLength !== 'function') return null;
     const cached = pathGeometry.get(path);
     if (cached && cached.d === d) return cached;
     const length = path.getTotalLength();
