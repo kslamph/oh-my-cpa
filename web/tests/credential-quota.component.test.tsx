@@ -22,6 +22,7 @@ import { CredentialQuotaBody } from '../src/pages/quota/CredentialQuotaBody';
 import { QuotaCapacityButton, QuotaCapacityScope } from '../src/pages/quota/QuotaCapacityButton';
 import QuotaCapacityDialog from '../src/pages/quota/QuotaCapacityDialog';
 import { CredentialList } from '../src/pages/oauthManagement/CredentialList';
+import { CredentialCards } from '../src/pages/oauthManagement/CredentialCards';
 import { ProviderStrip } from '../src/pages/oauthManagement/ProviderStrip';
 import type { CredentialActions } from '../src/pages/oauthManagement/CredentialParts';
 import { OAuthManagementPage } from '../src/pages/oauthManagement/OAuthManagementPage';
@@ -31,7 +32,7 @@ import { renderWithOmc } from './support/render';
 import { buildCredentialSections } from '../src/pages/oauthManagement/credentialSections';
 import { buildOAuthWorkspaceProjection } from '../src/pages/oauthManagement/oauthWorkspaceLogic';
 import type { ManagementAuthFile } from '../src/types/managementAuthFile';
-import type { QuotaItem, QuotaWindow, QuotaWindowCapacity } from '../src/types/quota';
+import type { CodexResetCreditsInfo, QuotaItem, QuotaWindow, QuotaWindowCapacity } from '../src/types/quota';
 
 vi.mock('../src/components/dashboard/RollingNumber', () => ({
   RollingNumber: ({ readout }: { readout?: { number: number; prefix?: string; suffix: string; format: Intl.NumberFormatOptions } }) =>
@@ -351,7 +352,7 @@ describe('credential quota body details', () => {
     );
     const staleRows = Array.from(document.querySelectorAll<HTMLElement>('[data-quota-reset-credit]'));
     expect(staleRows).toHaveLength(2);
-    expect(staleRows[0].querySelector('[data-expired="true"]')?.textContent).toMatch(/^Expired /);
+    expect(staleRows[0].querySelector('[data-expired="true"]')?.textContent).toBe('Expired');
     expect(staleRows[1].textContent).toContain('—');
 
     rerender(
@@ -394,16 +395,232 @@ describe('credential quota body details', () => {
       </MemoryRouter>,
     );
     expect(document.querySelector('[data-quota-reset="credits"]')).toBeNull();
+    expect(document.querySelector('[data-reset-zero="codex"]')?.textContent).toContain('0');
+  });
+
+  it('confirms observed zero resets only with reset-read evidence and surfaces reset read errors', () => {
+    const { rerender } = renderBody(quota('claude-ordered', [quotaWindow('five_hour', 60, 3)], {
+      provider: 'claude',
+      reset_grants_observed: true,
+      reset_grants: [
+        { id: 'grant-later', label: 'Monthly Bonus', resets_total: 2, resets_left: 2, ends_at_ms: NOW_MS + 10 * 24 * HOUR_MS },
+        { id: 'grant-soon', label: 'Weekly Reset', resets_total: 2, resets_left: 1, ends_at_ms: NOW_MS + 2 * 24 * HOUR_MS },
+      ],
+      reset_grants_error: 'rate_limited',
+    }));
+    const grantNodes = Array.from(document.querySelectorAll<HTMLElement>('[data-quota-reset-grant]'));
+    expect(grantNodes.map((node) => node.getAttribute('data-quota-reset-grant'))).toEqual(['grant-soon', 'grant-later']);
+    expect(screen.getByTestId('quota-reset-error-grants').textContent).toContain('rate limited');
+
+    // Without reset-read evidence (e.g. after a failed initial grants read and restart), do not claim 0.
+    rerender(
+      <MemoryRouter>
+        <I18nProvider>
+          <CredentialQuotaBody
+            item={quota('claude-unconfirmed', [quotaWindow('five_hour', 80, 3)], { provider: 'claude' })}
+            credentialLabel="claude-unconfirmed"
+            nowMS={NOW_MS}
+            isDemo={false}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    expect(document.querySelector('[data-reset-zero="claude"]')).toBeNull();
+
+    // Confirmed empty grants read displays explicit 0 in the meta row.
+    rerender(
+      <MemoryRouter>
+        <I18nProvider>
+          <CredentialQuotaBody
+            item={quota('claude-zero', [quotaWindow('five_hour', 80, 3)], { provider: 'claude', reset_grants_observed: true })}
+            credentialLabel="claude-zero"
+            nowMS={NOW_MS}
+            isDemo={false}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    expect(document.querySelector('[data-quota-reset="grants"]')).toBeNull();
+    expect(document.querySelector('[data-reset-zero="claude"]')?.textContent).toContain('0');
+
+    // Codex read failure with zero count surfaces a warning instead of silent 0.
+    rerender(
+      <MemoryRouter>
+        <I18nProvider>
+          <CredentialQuotaBody
+            item={quota('codex-err', [quotaWindow('five_hour', 80, 3)], {
+              provider: 'codex',
+              reset_credits: { available_count: 0, applicable_available_count: 0, error: 'HTTP 403' },
+            })}
+            credentialLabel="codex-err"
+            nowMS={NOW_MS}
+            isDemo={false}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    expect(document.querySelector('[data-reset-zero="codex"]')).toBeNull();
+    expect(screen.getByTestId('quota-reset-error-credits').textContent).toContain('HTTP 403');
+  });
+
+  it('keeps the drawer read-only and spends a credit only through the redemption dialog', async () => {
+    const onRedeem = vi.fn(async () => undefined);
+    const body = (resetCredits: CodexResetCreditsInfo, isDemo = false) => (
+      <MemoryRouter>
+        <I18nProvider>
+          <CredentialQuotaBody
+            item={quota('codex-select', [quotaWindow('five_hour', 20, 3)], {
+              capabilities: { refresh_supported: true, clear_cooldown_supported: true, reset_credit_supported: true },
+              reset_credits: resetCredits,
+            })}
+            credentialLabel="Primary Codex"
+            nowMS={NOW_MS}
+            isDemo={isDemo}
+            onRedeemCredit={onRedeem}
+          />
+        </I18nProvider>
+      </MemoryRouter>
+    );
+    const threeCredits: CodexResetCreditsInfo = {
+      available_count: 3,
+      applicable_available_count: 3,
+      credits: [
+        { id: 'c-3', status: 'available', expires_at_ms: NOW_MS + 20 * 24 * HOUR_MS },
+        { id: 'c-1', status: 'available', expires_at_ms: NOW_MS + 3 * 24 * HOUR_MS },
+        { id: 'c-2', status: 'available', expires_at_ms: NOW_MS + 10 * 24 * HOUR_MS },
+      ],
+    };
+    const { rerender } = render(body(threeCredits));
+    const openDialog = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset quota' }));
+      return screen.findByRole('dialog');
+    };
+    const choices = (dialog: HTMLElement) =>
+      within(within(dialog).getByRole('radiogroup', { name: 'Credit to redeem' })).getAllByRole('radio');
+
+    // Browsing carries no choice: no radios, nothing preselected, and a card click opens nothing.
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-quota-reset-credit]'));
+    expect(cards.map((card) => card.getAttribute('data-quota-reset-credit'))).toEqual(['c-1', 'c-2', 'c-3']);
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(document.querySelector('[data-quota-reset="credits"] [aria-checked], [data-quota-reset="credits"] [data-selected]')).toBeNull();
+    fireEvent.click(cards[0]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Reset quota opens the dialog on the earliest-expiring credit; picking only moves the choice.
+    let dialog = await openDialog();
+    expect(dialog.textContent).toContain('Primary Codex');
+    let radios = choices(dialog);
+    expect(radios.map((radio) => radio.getAttribute('data-redeem-credit'))).toEqual(['c-1', 'c-2', 'c-3']);
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    expect(radios[0].textContent).toContain('Expires first');
+    fireEvent.click(radios[1]);
+    expect(radios[1].getAttribute('aria-checked')).toBe('true');
+    fireEvent.keyDown(radios[1], { key: 'ArrowDown' });
+    expect(radios[2].getAttribute('aria-checked')).toBe('true');
+    fireEvent.keyDown(radios[2], { key: 'Home' });
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    fireEvent.keyDown(radios[0], { key: 'End' });
+    expect(radios[2].getAttribute('aria-checked')).toBe('true');
+
+    // Cancel spends nothing, and the next opening starts from the default again.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(onRedeem).not.toHaveBeenCalled();
+    dialog = await openDialog();
+    radios = choices(dialog);
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+
+    // If a background refresh removes the selected credit while the dialog is open, confirmation is
+    // blocked instead of silently switching to another credit; the operator must pick again.
+    rerender(body({
+      available_count: 1,
+      applicable_available_count: 1,
+      credits: [{ id: 'c-2', status: 'available', expires_at_ms: NOW_MS + 10 * 24 * HOUR_MS }],
+    }));
+    const confirmWhileStale = within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement;
+    expect(confirmWhileStale.disabled).toBe(true);
+    expect(dialog.textContent).toContain(makeT('en')('quota.reset_credit_selection_changed'));
+    const remainingRadios = choices(dialog);
+    expect(remainingRadios.map((radio) => radio.getAttribute('data-redeem-credit'))).toEqual(['c-2']);
+    expect(remainingRadios[0].getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(remainingRadios[0]);
+    expect(remainingRadios[0].getAttribute('aria-checked')).toBe('true');
+    expect(confirmWhileStale.disabled).toBe(false);
+    // If a refresh drops the credit details entirely after an explicit credit was chosen,
+    // confirmation stays blocked rather than downgrading to automatic backend selection.
+    rerender(body({ available_count: 1, applicable_available_count: 1 }));
+    expect(confirmWhileStale.disabled).toBe(true);
+    expect(dialog.textContent).toContain(makeT('en')('quota.reset_credit_none_eligible'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(onRedeem).not.toHaveBeenCalled();
+
+    rerender(body(threeCredits));
+    dialog = await openDialog();
+    radios = choices(dialog);
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(radios[2]);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Redeem credit' }));
+    await waitFor(() => expect(onRedeem).toHaveBeenCalledWith('codex-select', 'c-3'));
+    expect(onRedeem).toHaveBeenCalledTimes(1);
+
+    // One spendable credit is shown plainly and still confirmed by its ID.
+    rerender(body({
+      available_count: 2,
+      applicable_available_count: 2,
+      credits: [
+        { id: 'c-expired', status: 'available', expires_at_ms: NOW_MS - HOUR_MS },
+        { id: 'c-undated', status: 'available' },
+      ],
+    }));
+    dialog = await openDialog();
+    expect(within(dialog).queryByRole('radio')).toBeNull();
+    expect(dialog.querySelector('[data-redeem-credit="c-undated"]')?.textContent).toContain('Credit #2');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Redeem credit' }));
+    await waitFor(() => expect(onRedeem).toHaveBeenLastCalledWith('codex-select', 'c-undated'));
+
+    // Without a listed bank the dialog says the earliest-expiring credit goes and sends no ID.
+    rerender(body({ available_count: 2, applicable_available_count: 2 }));
+    dialog = await openDialog();
+    expect(dialog.textContent).toContain('earliest-expiring reset credit for Primary Codex');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Redeem credit' }));
+    await waitFor(() => expect(onRedeem).toHaveBeenLastCalledWith('codex-select', undefined));
+
+    // Opening unlisted, then picking a credit after details load, still blocks automatic fallback
+    // if details vanish again while the dialog remains open.
+    dialog = await openDialog();
+    rerender(body(threeCredits));
+    fireEvent.click(choices(dialog)[1]);
+    rerender(body({ available_count: 2, applicable_available_count: 2 }));
+    const blockedAfterUnlist = within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement;
+    expect(blockedAfterUnlist.disabled).toBe(true);
+    expect(dialog.textContent).toContain(makeT('en')('quota.reset_credit_none_eligible'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    // Every listed credit expired: the entry is disabled and says why.
+    rerender(body({
+      available_count: 1,
+      applicable_available_count: 1,
+      credits: [{ id: 'c-expired', status: 'available', expires_at_ms: NOW_MS - HOUR_MS }],
+    }));
+    let entry = screen.getByRole('button', { name: 'Reset quota' }) as HTMLButtonElement;
+    expect(entry.disabled).toBe(true);
+    expect(entry.getAttribute('data-tip')).toBe(makeT('en')('quota.reset_credit_none_eligible'));
+
+    rerender(body(threeCredits, true));
+    entry = screen.getByRole('button', { name: 'Reset quota' }) as HTMLButtonElement;
+    expect(entry.disabled).toBe(true);
+    expect(entry.getAttribute('data-tip')).toBe(makeT('en')('demo.blocked'));
+    expect(onRedeem).toHaveBeenCalledTimes(3);
   });
 
 });
 
 function renderCredentialRow(
   item: QuotaItem,
-  { onRefresh, onOpen = vi.fn(), onRename = vi.fn(async () => true), fileOverrides = {} }: {
+  { onRefresh, onOpen = vi.fn(), onRename = vi.fn(async () => true), onRedeemCredit = vi.fn(), fileOverrides = {} }: {
     onRefresh?: () => void;
     onOpen?: CredentialActions['onOpen'];
     onRename?: CredentialActions['onRename'];
+    onRedeemCredit?: CredentialActions['onRedeemCredit'];
     fileOverrides?: Partial<ManagementAuthFile>;
   } = {},
 ) {
@@ -412,7 +629,7 @@ function renderCredentialRow(
   const actions: CredentialActions = {
     isBusy: () => false, isRefreshingQuota: () => false, siwcBadge: () => undefined,
     onSelect: vi.fn(), onPick: vi.fn(), onToggle: vi.fn(), onDownload: vi.fn(), onDelete: vi.fn(), onOpen, onRename,
-    onRefreshQuota: onRefresh ?? vi.fn(), onClearCooldown: vi.fn(), onRedeemCredit: vi.fn(), onReauthenticate: vi.fn(), onOpenSIWC: vi.fn(), onOpenModelRules: vi.fn(),
+    onRefreshQuota: onRefresh ?? vi.fn(), onClearCooldown: vi.fn(), onRedeemCredit, onReauthenticate: vi.fn(), onOpenSIWC: vi.fn(), onOpenModelRules: vi.fn(),
   };
   if (!onRefresh) section.records = section.records.map((record) => ({ ...record, canRefreshQuota: false }));
   return render(
@@ -445,6 +662,87 @@ describe('credential list row', () => {
     expect(within(cells[0]).getByText('100%')).toBeTruthy();
     expect(within(cells[0]).getByText('5h', { exact: true })).toBeTruthy();
     expect(within(cells[1]).getByText('~2d left')).toBeTruthy();
+  });
+
+  it('shows Claude and Codex reset badges on List and inline expiry rows on Card view', () => {
+    const onOpen = vi.fn();
+    const claudeItem = quota('claude-grants-row', [quotaWindow('five_hour', 50, 2)], {
+      type: 'claude',
+      provider: 'claude',
+      reset_grants: [
+        { id: 'grant-later', label: 'Monthly', resets_total: 2, resets_left: 2, ends_at_ms: NOW_MS + 9 * 24 * HOUR_MS },
+        { id: 'grant-soon', label: 'Weekly', resets_total: 2, resets_left: 1, ends_at_ms: NOW_MS + 2 * 24 * HOUR_MS },
+      ],
+    });
+    const codexItem = quota('codex-credits-card', [quotaWindow('five_hour', 30, 2)], {
+      type: 'codex',
+      provider: 'codex',
+      capabilities: { refresh_supported: true, clear_cooldown_supported: true, reset_credit_supported: true },
+      reset_credits: {
+        available_count: 2,
+        applicable_available_count: 2,
+        credits: [
+          { id: 'c-late', status: 'available', expires_at_ms: NOW_MS + 14 * 24 * HOUR_MS },
+          { id: 'c-early', status: 'available', expires_at_ms: NOW_MS + 3 * 24 * HOUR_MS },
+        ],
+      },
+    });
+    const claudeErrorItem = quota('claude-error-row', [quotaWindow('five_hour', 70, 2)], {
+      type: 'claude',
+      provider: 'claude',
+      reset_grants_error: 'rate_limited',
+    });
+
+    const listView = renderCredentialRow(claudeItem, {
+      onOpen,
+      fileOverrides: { type: 'claude', provider: 'claude' },
+    });
+    const badge = within(listView.container).getByRole('button', { name: /3 resets left/i });
+    fireEvent.click(badge);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    listView.unmount();
+
+    const errListView = renderCredentialRow(claudeErrorItem, {
+      fileOverrides: { type: 'claude', provider: 'claude' },
+    });
+    expect(within(errListView.container).getByRole('button', { name: /Reset info unavailable/i })).toBeTruthy();
+    errListView.unmount();
+
+    const files = [
+      file('codex-credits-card', { type: 'codex', provider: 'codex' }),
+      file('claude-grants-row', { type: 'claude', provider: 'claude' }),
+      file('claude-error-row', { type: 'claude', provider: 'claude' }),
+    ];
+    const { records } = buildOAuthWorkspaceProjection(files, [codexItem, claudeItem, claudeErrorItem], []);
+    const sections = buildCredentialSections(records, records);
+    const actions: CredentialActions = {
+      isBusy: () => false, isRefreshingQuota: () => false, siwcBadge: () => undefined,
+      onSelect: vi.fn(), onPick: vi.fn(), onToggle: vi.fn(), onDownload: vi.fn(), onDelete: vi.fn(), onOpen, onRename: vi.fn(async () => true),
+      onRefreshQuota: vi.fn(), onClearCooldown: vi.fn(), onRedeemCredit: vi.fn(), onReauthenticate: vi.fn(), onOpenSIWC: vi.fn(), onOpenModelRules: vi.fn(),
+    };
+    const cardView = render(
+      <MemoryRouter>
+        <I18nProvider>
+          <CredentialCards
+            groups={sections.map((section) => ({ ...section, title: section.provider }))}
+            selectedKeys={new Set()}
+            isSelecting={false}
+            nowMS={NOW_MS}
+            actions={actions}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    const codexCreditRows = Array.from(cardView.container.querySelectorAll<HTMLElement>('[data-card-reset-credit]'));
+    expect(codexCreditRows.map((row) => row.getAttribute('data-card-reset-credit'))).toEqual(['c-early', 'c-late']);
+
+    const claudeGrantRows = Array.from(cardView.container.querySelectorAll<HTMLElement>('[data-card-reset-grant]'));
+    expect(claudeGrantRows.map((row) => row.getAttribute('data-card-reset-grant'))).toEqual(['grant-soon', 'grant-later']);
+
+    // Card mode shows reset read errors once (inline below quota tracks), not repeated in the traits row.
+    expect(cardView.container.querySelector('[data-quota-reset-error="true"]')).toBeNull();
+    expect(cardView.container.querySelector('[data-card-reset-error="claude"]')?.textContent).toContain('rate limited');
+    cardView.unmount();
   });
 
   it('hides capacity trigger when a window has no capacity estimate and shows estimated full total when available', () => {
@@ -563,6 +861,169 @@ describe('credential list row', () => {
     await waitFor(() => expect(screen.queryByTestId('oauth-credential-name-input')).toBeNull());
     expect(onRename).toHaveBeenCalledTimes(1);
     expect(onRename.mock.calls[0][1]).toBe('Team seat');
+  });
+
+  it('opens the shared redemption dialog from the row menu and spends only after confirmation', async () => {
+    const onRedeemCredit = vi.fn(async () => undefined);
+    renderCredentialRow(
+      quota('codex-menu-redeem', [quotaWindow('five_hour', 20, 3)], {
+        capabilities: { refresh_supported: true, clear_cooldown_supported: true, reset_credit_supported: true },
+        reset_credits: {
+          available_count: 2,
+          applicable_available_count: 2,
+          credits: [
+            { id: 'c-late', status: 'available', expires_at_ms: Date.now() + 14 * 24 * HOUR_MS },
+            { id: 'c-early', status: 'available', expires_at_ms: Date.now() + 3 * 24 * HOUR_MS },
+          ],
+        },
+      }),
+      { onRedeemCredit, fileOverrides: { display_name: 'Primary Codex' } },
+    );
+    const openFromMenu = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'More actions: codex-menu-redeem' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Use a reset' }));
+      return screen.findByRole('dialog');
+    };
+
+    let dialog = await openFromMenu();
+    expect(onRedeemCredit).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain('Primary Codex');
+    const radios = within(dialog).getAllByRole('radio');
+    expect(radios.map((radio) => radio.getAttribute('data-redeem-credit'))).toEqual(['c-early', 'c-late']);
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(onRedeemCredit).not.toHaveBeenCalled();
+
+    dialog = await openFromMenu();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Redeem credit' }));
+    await waitFor(() => expect(onRedeemCredit).toHaveBeenCalledWith(expect.objectContaining({ authIndex: 'codex-menu-redeem' }), 'c-early'));
+    expect(onRedeemCredit).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks credit expiry while the row-menu redemption dialog stays open and at confirmation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const baseNow = Date.parse('2026-10-10T08:00:00Z');
+    vi.setSystemTime(baseNow);
+    const onRedeemCredit = vi.fn(async () => undefined);
+    try {
+      const renderMenuRow = () => renderCredentialRow(
+        quota('codex-menu-expiry', [quotaWindow('five_hour', 20, 3)], {
+          capabilities: { refresh_supported: true, clear_cooldown_supported: true, reset_credit_supported: true },
+          reset_credits: {
+            available_count: 2,
+            applicable_available_count: 2,
+            credits: [
+              { id: 'c-later', status: 'available', expires_at_ms: baseNow + HOUR_MS },
+              { id: 'c-soon', status: 'available', expires_at_ms: baseNow + 5_000 },
+            ],
+          },
+        }),
+        { onRedeemCredit, fileOverrides: { display_name: 'Expiring Codex' } },
+      );
+
+      const firstView = renderMenuRow();
+      // Closed row menus must not attach per-row timers.
+      expect(vi.getTimerCount()).toBe(0);
+
+      const openFromMenu = () => {
+        fireEvent.click(screen.getByRole('button', { name: 'More actions: codex-menu-expiry' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Use a reset' }));
+        return screen.getByRole('dialog');
+      };
+
+      // 1. Opening preselects the soonest credit; advancing 30s expires it without substituting c-later.
+      let dialog = openFromMenu();
+      let radios = within(dialog).getAllByRole('radio');
+      expect(radios.map((radio) => radio.getAttribute('data-redeem-credit'))).toEqual(['c-soon', 'c-later']);
+      expect(radios[0].getAttribute('aria-checked')).toBe('true');
+
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+
+      const confirmBtn = within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement;
+      expect(confirmBtn.disabled).toBe(true);
+      expect(dialog.textContent).toContain(makeT('en')('quota.reset_credit_selection_changed'));
+      radios = within(dialog).getAllByRole('radio');
+      expect(radios.map((radio) => radio.getAttribute('data-redeem-credit'))).toEqual(['c-later']);
+      expect(radios[0].getAttribute('aria-checked')).toBe('false');
+      expect(onRedeemCredit).not.toHaveBeenCalled();
+
+      // Explicitly picking the remaining eligible credit enables confirmation and dispatches its ID.
+      fireEvent.click(radios[0]);
+      expect(radios[0].getAttribute('aria-checked')).toBe('true');
+      expect(confirmBtn.disabled).toBe(false);
+      await act(async () => {
+        fireEvent.click(confirmBtn);
+      });
+      expect(onRedeemCredit).toHaveBeenCalledTimes(1);
+      expect(onRedeemCredit).toHaveBeenLastCalledWith(expect.objectContaining({ authIndex: 'codex-menu-expiry' }), 'c-later');
+      firstView.unmount();
+
+      // 2. If wall time passes expiry before a timer fires, confirmation still blocks the expired ID.
+      vi.setSystemTime(baseNow);
+      const secondView = renderMenuRow();
+      dialog = openFromMenu();
+      const confirmBeforeTick = within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement;
+      expect(confirmBeforeTick.disabled).toBe(false);
+
+      vi.setSystemTime(baseNow + 30_000);
+      await act(async () => {
+        fireEvent.click(confirmBeforeTick);
+      });
+      expect(onRedeemCredit).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(confirmBeforeTick.disabled).toBe(true);
+      expect(dialog.textContent).toContain(makeT('en')('quota.reset_credit_selection_changed'));
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      // After exit animations settle, no dialog expiry timer should remain pending.
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Reopening after c-soon expired starts fresh on c-later without a stale unavailable notice.
+      dialog = openFromMenu();
+      expect(dialog.textContent).not.toContain(makeT('en')('quota.reset_credit_selection_changed'));
+      expect(dialog.querySelector('[data-redeem-credit="c-later"]')).toBeTruthy();
+      expect((within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement).disabled).toBe(false);
+
+      // Advancing past the last remaining credit's expiry blocks confirmation cleanly.
+      act(() => {
+        vi.advanceTimersByTime(HOUR_MS);
+      });
+      expect((within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(dialog.textContent).toContain(makeT('en')('quota.reset_credit_none_eligible'));
+      secondView.unmount();
+
+      // 3. An explicit eligible selection is preserved when another credit expires while open.
+      vi.setSystemTime(baseNow);
+      const thirdView = renderMenuRow();
+      dialog = openFromMenu();
+      radios = within(dialog).getAllByRole('radio');
+      fireEvent.click(radios[1]);
+      expect(radios[1].getAttribute('aria-checked')).toBe('true');
+
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+
+      const confirmPreserved = within(dialog).getByRole('button', { name: 'Redeem credit' }) as HTMLButtonElement;
+      expect(confirmPreserved.disabled).toBe(false);
+      expect(dialog.textContent).not.toContain(makeT('en')('quota.reset_credit_selection_changed'));
+      radios = within(dialog).getAllByRole('radio');
+      expect(radios.map((radio) => radio.getAttribute('data-redeem-credit'))).toEqual(['c-later']);
+      expect(radios[0].getAttribute('aria-checked')).toBe('true');
+      await act(async () => {
+        fireEvent.click(confirmPreserved);
+      });
+      expect(onRedeemCredit).toHaveBeenCalledTimes(2);
+      expect(onRedeemCredit).toHaveBeenLastCalledWith(expect.objectContaining({ authIndex: 'codex-menu-expiry' }), 'c-later');
+      thirdView.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -756,6 +1217,317 @@ describe('quota consumption and window capacity dialog', () => {
         expect(within(capacityCard).getByText('No requests recorded yet')).toBeTruthy();
         expect(capacityCard.textContent).not.toContain('123');
       });
+    } finally { view.unmount(); }
+  });
+
+  it('lazy-loads subscription-cycle totals when switching to Subscription cycle and omits the tab on group windows', async () => {
+    const api = installOmcApi();
+    let subscriptionCalls = 0;
+    let failSubscription = false;
+    const fiveHour: QuotaWindow = {
+      ...quotaWindow('five_hour', 60, 3), period_hours: 5,
+      usage: { from_ms: NOW_MS - 2 * HOUR_MS, to_ms: NOW_MS, requests: 40, priced_requests: 40, tokens: 500_000, cost_nanos: 5_000_000_000 },
+    };
+    const weekly: QuotaWindow = { ...quotaWindow('weekly', 40, 100), id: 'weekly', period_hours: 168 };
+    api.on('GET', '/management/quota/codex-sub/capacity', () => ({
+      window_id: 'five_hour',
+      current: { from_ms: NOW_MS - 2 * HOUR_MS, reset_at_ms: NOW_MS + 3 * HOUR_MS, used_percent: 40, usage: fiveHour.usage },
+      previous: null,
+    }));
+    api.on('GET', '/management/quota/codex-sub/subscription-cycle', () => {
+      subscriptionCalls += 1;
+      if (failSubscription) throw new Error('subscription cycle unavailable');
+      return {
+        source: 'live_subscription',
+        plan_label: 'Pro 200',
+        current: {
+          from_ms: NOW_MS - 15 * 24 * HOUR_MS,
+          to_ms: NOW_MS + 15 * 24 * HOUR_MS,
+          measured_at_ms: NOW_MS,
+          elapsed_percent: 50,
+          usage: {
+            from_ms: NOW_MS - 15 * 24 * HOUR_MS,
+            to_ms: NOW_MS,
+            requests: 2000,
+            priced_requests: 1500,
+            tokens: 200_000_000,
+            cache_rate: 92.5,
+            cost_nanos: 120_000_000_000,
+          },
+        },
+        previous: {
+          from_ms: NOW_MS - 45 * 24 * HOUR_MS,
+          to_ms: NOW_MS - 15 * 24 * HOUR_MS,
+          usage: {
+            from_ms: NOW_MS - 45 * 24 * HOUR_MS,
+            to_ms: NOW_MS - 15 * 24 * HOUR_MS,
+            requests: 3500,
+            priced_requests: 3500,
+            tokens: 400_000_000,
+            cache_rate: 94.0,
+            cost_nanos: 260_000_000_000,
+          },
+        },
+        projection: {
+          basis: 'pace',
+          sample_requests: 2000,
+          sample_priced_requests: 1500,
+          requests: 4000,
+          tokens: 400_000_000,
+          cost_nanos: 240_000_000_000,
+          cache_rate: 92.5,
+        },
+      };
+    });
+
+    const view = renderWithOmc(
+      <QuotaCapacityDialog
+        open
+        onClose={vi.fn()}
+        owner={{ authIndex: 'codex-sub', credentialName: 'sa...6@gmail.com', subscriptionPeriodKey: `${NOW_MS - 15 * 24 * HOUR_MS}:${NOW_MS + 15 * 24 * HOUR_MS}:monthly` }}
+        window={fiveHour}
+        windows={[fiveHour, weekly]}
+      />,
+    );
+    try {
+      const dialog = await screen.findByRole('dialog');
+      expect(subscriptionCalls).toBe(0);
+      fireEvent.click(within(dialog).getByRole('radio', { name: 'Subscription cycle' }));
+      await waitFor(() => expect(subscriptionCalls).toBe(1));
+      const lastCard = within(dialog).getByRole('region', { name: 'Last cycle' });
+      const thisCard = within(dialog).getByRole('region', { name: 'This cycle' });
+      const projectedCard = within(dialog).getByRole('region', { name: 'Projected total' });
+      await waitFor(() => expect(thisCard.textContent).toContain('≥ $120.00'));
+      expect(thisCard.textContent).toContain('50% elapsed');
+      expect(lastCard.textContent).toContain('$260.00');
+      expect(lastCard.textContent).toContain('Completed');
+      expect(projectedCard.textContent).toContain('≥ $240.00');
+      expect(projectedCard.textContent).toContain('4,000');
+      expect(dialog.textContent).toContain('Tracks actual subscription-cycle usage');
+
+      // A failed background refresh keeps the cached totals intact and surfaces the error note.
+      failSubscription = true;
+      await view.client.invalidateQueries({ queryKey: ['quota-subscription-cycle', 'codex-sub'] });
+      await waitFor(() => expect(subscriptionCalls).toBe(2));
+      await waitFor(() => expect(dialog.textContent).toContain('Could not load usage'));
+      expect(thisCard.textContent).toContain('≥ $120.00');
+      expect(lastCard.textContent).toContain('$260.00');
+      expect(projectedCard.textContent).toContain('≥ $240.00');
+    } finally { view.unmount(); }
+
+    // Without verified subscription boundaries (e.g. Claude / Antigravity), the Subscription cycle tab is absent.
+    const noSubView = renderWithOmc(
+      <QuotaCapacityDialog
+        open
+        onClose={vi.fn()}
+        owner={{ authIndex: 'codex-sub', credentialName: 'Claude Max', subscriptionPeriodKey: null }}
+        window={fiveHour}
+        windows={[fiveHour, weekly]}
+      />,
+    );
+    try {
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).queryByRole('radio', { name: 'Subscription cycle' })).toBeNull();
+    } finally { noSubView.unmount(); }
+
+    const groupWindow: QuotaWindow = {
+      id: 'ag_Gemini_5h',
+      label: 'Gemini Models \u00b7 Five Hour Limit',
+      scope: 'group',
+      kind: 'five_hour',
+      remaining_percent: 80,
+      reset_at_ms: NOW_MS + 3 * HOUR_MS,
+    };
+    api.on('GET', '/management/quota/ag-seat/capacity', () => ({ window_id: groupWindow.id, current: null, previous: null }));
+    const groupView = renderWithOmc(
+      <QuotaCapacityDialog open onClose={vi.fn()} owner={{ authIndex: 'ag-seat', credentialName: 'AG Ultra', subscriptionPeriodKey: null }} window={groupWindow} />,
+    );
+    try {
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).queryByRole('radio', { name: 'Subscription cycle' })).toBeNull();
+    } finally { groupView.unmount(); }
+  });
+
+  it('shows the drawer subscription-cycle trigger only for credentials with verified active billing dates', async () => {
+    const api = installOmcApi();
+    api.on('GET', '/management/quota/codex-verified/subscription-cycle', () => ({
+      source: 'live_subscription',
+      plan_label: 'Pro 200',
+      current: {
+        from_ms: NOW_MS - 10 * 24 * HOUR_MS,
+        to_ms: NOW_MS + 20 * 24 * HOUR_MS,
+        measured_at_ms: NOW_MS,
+        elapsed_percent: 33,
+        widened: true,
+        usage: { from_ms: NOW_MS - 10 * 24 * HOUR_MS, to_ms: NOW_MS, requests: 120, priced_requests: 120, tokens: 8_000_000, cost_nanos: 18_500_000_000 },
+      },
+      previous: null,
+      projection_unavailable: 'insufficient_elapsed',
+    }));
+    const verifiedItem = quota('codex-verified', [quotaWindow('five_hour', 100, 5)], {
+      plan: {
+        plan_type: 'pro',
+        plan_label: 'Pro 200',
+        tier: 'elite',
+        starts_at_ms: NOW_MS - 10 * 24 * HOUR_MS,
+        expires_at_ms: NOW_MS + 20 * 24 * HOUR_MS,
+        expires_source: 'live_subscription',
+      },
+    });
+    const view = renderWithOmc(
+      <CredentialQuotaBody item={verifiedItem} credentialLabel="codex...example" nowMS={NOW_MS} isDemo={false} />,
+    );
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Subscription cycle usage' }));
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => expect(within(dialog).getByRole('region', { name: 'This cycle' }).textContent).toContain('$18.50'));
+      expect(within(dialog).getByRole('region', { name: 'Last cycle' }).textContent).toContain('No record of the last cycle yet');
+      expect(within(dialog).getByRole('region', { name: 'Projected total' }).textContent).toContain('Cycle just started');
+      expect(dialog.textContent).toContain('widened to whole buckets');
+    } finally { view.unmount(); }
+
+    // Claude / Antigravity without verified subscription start+expiry must not show the trigger.
+    const antigravityItem = quota('ag-1', [{
+      id: 'ag_Gemini_5h',
+      label: 'Gemini Models \u00b7 Five Hour Limit',
+      scope: 'group',
+      kind: 'five_hour',
+      remaining_percent: 80,
+      reset_at_ms: NOW_MS + 3 * HOUR_MS,
+    }], {
+      provider: 'antigravity',
+      type: 'antigravity',
+      plan: { plan_type: 'ultra', plan_label: 'Ultra', tier: 'elite' },
+    });
+    const agView = renderWithOmc(
+      <CredentialQuotaBody item={antigravityItem} credentialLabel="ag...example" nowMS={NOW_MS} isDemo={false} />,
+    );
+    try {
+      expect(screen.queryByRole('button', { name: 'Subscription cycle usage' })).toBeNull();
+    } finally { agView.unmount(); }
+  });
+
+  it('refreshes an open subscription-cycle dialog when the verified billing period rolls over while preserving same-period cache reuse', async () => {
+    const api = installOmcApi();
+    const DAY_MS = 24 * HOUR_MS;
+    const period1Start = NOW_MS - 30 * DAY_MS;
+    const period1End = NOW_MS + 1_000;
+    const period2Start = period1End;
+    const period2End = period2Start + 30 * DAY_MS;
+    const period3Start = period2End;
+    const period3End = period3Start + 30 * DAY_MS;
+
+    const fiveHour: QuotaWindow = { ...quotaWindow('five_hour', 100, 5), period_hours: 5, capacity_unavailable: 'low_usage' };
+    const weekly: QuotaWindow = { ...quotaWindow('weekly', 80, 100), period_hours: 168, capacity_unavailable: 'low_usage' };
+    const subscriptionReads = () => api.requests.filter((req) => req.path === '/management/quota/codex-rollover/subscription-cycle').length;
+
+    const makeSubscriptionPayload = (fromMS: number, toMS: number, measuredAtMS: number, costNanos: number, previousCostNanos?: number) => ({
+      source: 'live_subscription' as const,
+      plan_label: 'Pro 200',
+      current: {
+        from_ms: fromMS,
+        to_ms: toMS,
+        measured_at_ms: measuredAtMS,
+        elapsed_percent: 5,
+        usage: { from_ms: fromMS, to_ms: measuredAtMS, requests: 20, priced_requests: 20, tokens: 1_000_000, cost_nanos: costNanos },
+      },
+      previous: previousCostNanos == null
+        ? null
+        : {
+          from_ms: fromMS - 30 * DAY_MS,
+          to_ms: fromMS,
+          usage: { from_ms: fromMS - 30 * DAY_MS, to_ms: fromMS, requests: 120, priced_requests: 120, tokens: 8_000_000, cost_nanos: previousCostNanos },
+        },
+      projection_unavailable: 'insufficient_elapsed' as const,
+    });
+
+    const makeItem = (startsAtMS: number, expiresAtMS: number) => quota('codex-rollover', [fiveHour, weekly], {
+      plan: {
+        plan_type: 'pro',
+        plan_label: 'Pro 200',
+        tier: 'elite',
+        starts_at_ms: startsAtMS,
+        expires_at_ms: expiresAtMS,
+        billing_period: 'monthly',
+        expires_source: 'live_subscription',
+      },
+    });
+
+    let activePayload = makeSubscriptionPayload(period1Start, period1End, NOW_MS, 18_500_000_000);
+    api.on('GET', '/management/quota/codex-rollover/subscription-cycle', () => activePayload);
+    api.on('GET', '/management/quota/codex-rollover/capacity', (req) => ({
+      window_id: req.query.get('window') ?? 'five_hour',
+      current: null,
+      previous: null,
+    }));
+
+    let setState!: React.Dispatch<React.SetStateAction<{ item: QuotaItem; nowMS: number }>>;
+    const Host = () => {
+      const [state, _setState] = React.useState(() => ({
+        item: makeItem(period1Start, period1End),
+        nowMS: NOW_MS,
+      }));
+      setState = _setState;
+      return <CredentialQuotaBody item={state.item} credentialLabel="codex...rollover" nowMS={state.nowMS} isDemo={false} />;
+    };
+
+    const view = renderWithOmc(<Host />);
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Subscription cycle usage' }));
+      const dialog = await screen.findByRole('dialog');
+      const thisCard = () => within(dialog).getByRole('region', { name: 'This cycle' });
+      const lastCard = () => within(dialog).getByRole('region', { name: 'Last cycle' });
+
+      await waitFor(() => expect(thisCard().textContent).toContain('$18.50'));
+      expect(subscriptionReads()).toBe(1);
+
+      // Keep the dialog open across rollover and hold the second fetch to verify the loading state
+      // clears old totals immediately instead of labeling them as the new current cycle.
+      const heldRollover = api.hold('GET', '/management/quota/codex-rollover/subscription-cycle');
+      activePayload = makeSubscriptionPayload(period2Start, period2End, period2Start + 1_000, 2_000_000_000, 18_500_000_000);
+      act(() => setState({ item: makeItem(period2Start, period2End), nowMS: period2Start + 1_000 }));
+
+      await waitFor(() => expect(subscriptionReads()).toBe(2));
+      expect(thisCard().getAttribute('aria-busy')).toBe('true');
+      expect(thisCard().textContent).toContain('…');
+      expect(thisCard().textContent).not.toContain('$18.50');
+
+      heldRollover.release();
+      await waitFor(() => {
+        expect(thisCard().getAttribute('aria-busy')).toBeNull();
+        expect(thisCard().textContent).toContain('$2.00');
+      });
+      expect(lastCard().textContent).toContain('$18.50');
+
+      // Clock ticks within the same billing period do not re-fetch.
+      act(() => setState((prev) => ({ ...prev, nowMS: period2Start + 16_000 })));
+      expect(subscriptionReads()).toBe(2);
+
+      // Switching tabs within the same billing period reuses the cached response.
+      fireEvent.click(within(dialog).getByRole('radio', { name: 'Weekly limit' }));
+      await waitFor(() => expect(within(dialog).getByRole('region', { name: 'This window' })).toBeTruthy());
+      fireEvent.click(within(dialog).getByRole('radio', { name: 'Subscription cycle' }));
+      await waitFor(() => expect(thisCard().textContent).toContain('$2.00'));
+      expect(subscriptionReads()).toBe(2);
+
+      // Closing and reopening within the same billing period also reuses the cache.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: 'Subscription cycle usage' }));
+      const reopened = await screen.findByRole('dialog');
+      await waitFor(() => expect(within(reopened).getByRole('region', { name: 'This cycle' }).textContent).toContain('$2.00'));
+      expect(subscriptionReads()).toBe(2);
+
+      // Crossing expiry before the refreshed snapshot arrives hides the stale subscription view
+      // without issuing a request, then fetches Period 3 once verified dates land.
+      act(() => setState((prev) => ({ ...prev, nowMS: period2End + 1_000 })));
+      await waitFor(() => expect(within(reopened).queryByRole('radio', { name: 'Subscription cycle' })).toBeNull());
+      expect(subscriptionReads()).toBe(2);
+
+      activePayload = makeSubscriptionPayload(period3Start, period3End, period3Start + 1_000, 500_000_000, 2_000_000_000);
+      act(() => setState({ item: makeItem(period3Start, period3End), nowMS: period3Start + 1_000 }));
+      await waitFor(() => expect(subscriptionReads()).toBe(3));
+      await waitFor(() => expect(within(reopened).getByRole('region', { name: 'This cycle' }).textContent).toContain('$0.50'));
     } finally { view.unmount(); }
   });
 });

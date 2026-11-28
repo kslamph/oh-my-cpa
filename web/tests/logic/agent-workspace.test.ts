@@ -17,7 +17,7 @@ import {
   groupCapabilities,
   parseAgentTarget,
   turnParts,
-  previewEntries,
+  previewParts,
   statusTone,
   turnDuration,
   turnLabelKey,
@@ -30,7 +30,7 @@ import { contextShare } from '../../src/components/workspace/contextShare.ts';
 import { referenceContextWindow } from '../../src/types/modelSquare.ts';
 import type { ModelSquareDirectory } from '../../src/types/modelSquare.ts';
 import { CONNECT_CLIENTS, connectSnippet, isInsecureOrigin, isOperationID, mcpEndpoint } from '../../src/pages/agent/connect.ts';
-import type { Capability, Conversation, Operation, Trace, Turn } from '../../src/pages/agent/state.ts';
+import type { Capability, Conversation, Trace, Turn } from '../../src/pages/agent/state.ts';
 
 import { applyAgentEvent, EMPTY_FRAME, invalidatedKeys, parseReceipt } from '../../src/agent/runReducer.ts';
 import type { RunFrame } from '../../src/agent/runReducer.ts';
@@ -137,15 +137,21 @@ test('agent workspace', async () => {
     assert.equal(trace.name, 'providers_list');
   });
 
-  check('a prepared change is laid out as fields only when it is shaped like a form', () => {
-    assert.deepEqual(previewEntries({ provider: 'p1', enabled: false, removes: ['credentials', 'mappings'] }), [
-      ['provider', 'p1'], ['enabled', 'false'], ['removes', 'credentials, mappings'],
-    ]);
-    assert.equal(previewEntries({ nested: { a: 1 } }), undefined);
-    assert.equal(previewEntries({ list: [{ a: 1 }] }), undefined);
-    assert.equal(previewEntries([1, 2]), undefined);
-    assert.equal(previewEntries({}), undefined);
-    assert.equal(previewEntries(undefined), undefined);
+  check('a prepared change reads its scalars as fields and keeps only the nested rest as a document', () => {
+    assert.deepEqual(previewParts({ provider: 'p1', enabled: false, removes: ['credentials', 'mappings'] }), {
+      rows: [['provider', 'p1'], ['enabled', 'false'], ['removes', 'credentials, mappings']],
+      details: undefined,
+    });
+    // The shape providers_set_status prepares: the decision is a field, the current record is the
+    // document, and the revision fingerprints that bind it are in neither.
+    assert.deepEqual(previewParts({ is_disabled: true, provider: { id: 'openai-compat-0', name: 'Groq', revision: 'hmac:ee99' }, revision: 'hmac:ee99' }), {
+      rows: [['is_disabled', 'true']],
+      details: { provider: { id: 'openai-compat-0', name: 'Groq' } },
+    });
+    assert.deepEqual(previewParts({ list: [{ a: 1 }] }), { rows: [], details: { list: [{ a: 1 }] } });
+    assert.deepEqual(previewParts([1, 2]), { rows: [], details: [1, 2] });
+    assert.deepEqual(previewParts({}), { rows: [], details: undefined });
+    assert.deepEqual(previewParts(undefined), { rows: [], details: undefined });
   });
 
   check('the remembered selector keeps only its three fields, trimmed', () => {
@@ -302,7 +308,7 @@ test('agent workspace', async () => {
   check('a stored turn becomes a user and an assistant message with the turn\'s own ids', () => {
     const messages = storedMessages([pendingTurn]);
     assert.deepEqual(messages.map(message => message.id), ['t:user', 't:assistant']);
-    const content = messages[1].content as { type: string }[];
+    const content = messages[1].content as readonly { type: string }[];
     assert.deepEqual(content.map(part => part.type), ['reasoning', 'text', 'tool-call'], 'inline <think> reads as reasoning');
     assert.deepEqual(messages[1].status, { type: 'requires-action', reason: 'interrupt' });
   });
@@ -550,5 +556,13 @@ test('agent workspace', async () => {
     assert.doesNotMatch(heroMain[1], /\bjustify-content:\s*center\b/);
     assert.match(agentCss, /\.shell\[data-hero\]\s+\.shell-main\s*>\s*\.shell-notices\s*\+\s*\*\s*\{[^}]*\bmargin-top:\s*auto\s*;/);
     assert.match(agentCss, /\.shell\[data-hero\]\s+\.shell-main\s*>\s*:last-child\s*\{[^}]*\bmargin-bottom:\s*auto\s*;/);
+  });
+
+  check('live OpenUI surface does not maintain a MutationObserver asset fence and keeps open_url web-only', () => {
+    const openuiTsx = readFileSync(new URL('../../src/pages/agent/tools/openui.tsx', import.meta.url), 'utf8');
+    const staticRenderTsx = readFileSync(new URL('../../src/agent/openui/staticRender.tsx', import.meta.url), 'utf8');
+    assert.doesNotMatch(openuiTsx, /noRemoteAssets|fenceRemoteAssets|MutationObserver/);
+    assert.doesNotMatch(staticRenderTsx, /noRemoteAssets|fenceRemoteAssets/);
+    assert.match(openuiTsx, /isWebURL\(event\.params\?\.url\)/);
   });
 });

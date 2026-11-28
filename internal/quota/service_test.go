@@ -85,7 +85,7 @@ func TestServiceRefreshPreservesPreviousStateOnTransientError(t *testing.T) {
 			return management.ApiCallResponse{}, errors.New("upstream gateway timeout 504")
 		},
 	}
-	svc := NewService(client)
+	svc := NewService(client).WithClaudeResetGrantsDelay(0)
 
 	used := 20.0
 	rem := 80.0
@@ -195,15 +195,32 @@ func TestRecommendationEngine(t *testing.T) {
 	}
 }
 
+const availableCodexResetCreditsJSON = `{"available_count":3,"credits":[
+  {"id":"credit-oldest-grant","status":"available","reset_type":"codex_rate_limits","granted_at":"2026-11-13T00:00:00Z","expires_at":"2099-12-13T00:00:00Z"},
+  {"id":"credit-earliest-expiry","status":"available","reset_type":"codex_rate_limits","granted_at":"2026-11-25T00:00:00Z","expires_at":"2099-12-03T00:00:00Z"},
+  {"id":"credit-latest-expiry","status":"available","reset_type":"codex_rate_limits","granted_at":"2026-11-26T00:00:00Z","expires_at":"2099-12-26T00:00:00Z"}
+]}`
+
 func TestRedeemCodexCreditCallsConsumeEndpoint(t *testing.T) {
 	var calledURL string
 	var calledMethod string
 	var calledAuthIndex string
 	var calledBody string
 	var calledHeaders map[string]string
+	var creditRequests []string
 
 	client := &mockCPAClient{
 		apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+			creditRequests = append(creditRequests, req.URL)
+			if req.URL == CodexResetCreditsURL {
+				if req.Method != http.MethodGet || req.Data != "" || req.AuthIndex != "auth-codex" {
+					t.Errorf("credit list request = %+v, want a fresh read for auth-codex", req)
+				}
+				if req.Header["Chatgpt-Account-Id"] != "acct-openai-123" || req.Header["Authorization"] != management.QuotaTokenPlaceholder {
+					t.Errorf("credit list was not scoped to the redemption account: %+v", req.Header)
+				}
+				return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(availableCodexResetCreditsJSON)}, nil
+			}
 			calledURL = req.URL
 			calledMethod = req.Method
 			calledAuthIndex = req.AuthIndex
@@ -216,8 +233,8 @@ func TestRedeemCodexCreditCallsConsumeEndpoint(t *testing.T) {
 		},
 	}
 
-	svc := NewService(client)
-	err := svc.RedeemCodexCredit(context.Background(), management.AuthFile{
+	svc := NewService(client).WithClaudeResetGrantsDelay(0)
+	redeemedID, err := svc.RedeemCodexCredit(context.Background(), management.AuthFile{
 		AuthIndex: "auth-codex",
 		Name:      "codex.json",
 		Type:      "codex",
@@ -225,9 +242,15 @@ func TestRedeemCodexCreditCallsConsumeEndpoint(t *testing.T) {
 		// The consume route must carry the credential's own ChatGPT account, exactly like
 		// the read probes, so a credit is spent under the account it was read from.
 		IDToken: json.RawMessage(`{"chatgpt_account_id":"acct-openai-123"}`),
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("RedeemCodexCredit error: %v", err)
+	}
+	if redeemedID != "credit-earliest-expiry" {
+		t.Errorf("redeemed credit ID = %q, want credit-earliest-expiry", redeemedID)
+	}
+	if len(creditRequests) != 2 || creditRequests[0] != CodexResetCreditsURL || creditRequests[1] != CodexRedeemCreditURL {
+		t.Fatalf("credit requests = %v, want one fresh list read followed by one consume", creditRequests)
 	}
 
 	if calledURL != CodexRedeemCreditURL {
@@ -247,6 +270,7 @@ func TestRedeemCodexCreditCallsConsumeEndpoint(t *testing.T) {
 	}
 
 	var body struct {
+		CreditID        string `json:"credit_id"`
 		RedeemRequestID string `json:"redeem_request_id"`
 	}
 	if err := json.Unmarshal([]byte(calledBody), &body); err != nil {
@@ -254,6 +278,9 @@ func TestRedeemCodexCreditCallsConsumeEndpoint(t *testing.T) {
 	}
 	if _, err := uuid.Parse(body.RedeemRequestID); err != nil {
 		t.Errorf("redeem_request_id = %q, want a UUID: %v", body.RedeemRequestID, err)
+	}
+	if body.CreditID != "credit-earliest-expiry" {
+		t.Errorf("credit_id = %q, want the earliest expiry rather than the oldest grant", body.CreditID)
 	}
 }
 
@@ -265,16 +292,19 @@ func TestRedeemCodexCreditOmitsAccountHeaderWhenUnresolved(t *testing.T) {
 	client := &mockCPAClient{
 		apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
 			calledHeaders = req.Header
+			if req.URL == CodexResetCreditsURL {
+				return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(availableCodexResetCreditsJSON)}, nil
+			}
 			return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(`{"code":"reset"}`)}, nil
 		},
 	}
 
-	err := NewService(client).RedeemCodexCredit(context.Background(), management.AuthFile{
+	_, err := NewService(client).RedeemCodexCredit(context.Background(), management.AuthFile{
 		AuthIndex: "auth-codex",
 		Name:      "codex.json",
 		Type:      "codex",
 		Provider:  "codex",
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("RedeemCodexCredit error: %v", err)
 	}
@@ -301,20 +331,151 @@ func TestRedeemCodexCreditRequiresUpstreamConfirmation(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			client := &mockCPAClient{
 				apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+					if req.URL == CodexResetCreditsURL {
+						return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(availableCodexResetCreditsJSON)}, nil
+					}
 					return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(testCase.body)}, nil
 				},
 			}
-			err := NewService(client).RedeemCodexCredit(context.Background(), management.AuthFile{
+			_, err := NewService(client).RedeemCodexCredit(context.Background(), management.AuthFile{
 				AuthIndex: "auth-codex",
 				Name:      "codex.json",
 				Type:      "codex",
 				Provider:  "codex",
-			})
+			}, "")
 			if testCase.wantErr && err == nil {
 				t.Fatalf("RedeemCodexCredit with body %q succeeded, want an error", testCase.body)
 			}
 			if !testCase.wantErr && err != nil {
 				t.Fatalf("RedeemCodexCredit with body %q failed: %v", testCase.body, err)
+			}
+		})
+	}
+}
+
+func TestRedeemCodexCreditRejectsUnreadableOrUnusableBankWithoutConsuming(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		status  int
+		body    string
+		wantErr error
+	}{
+		{name: "read unavailable", status: http.StatusServiceUnavailable, body: `{}`, wantErr: ErrCodexResetCreditBankUnreadable},
+		{name: "invalid response", status: http.StatusOK, body: `not json`, wantErr: ErrCodexResetCreditBankUnreadable},
+		{name: "count without ids", status: http.StatusOK, body: `{"available_count":3}`, wantErr: ErrNoEligibleCodexResetCredit},
+		{name: "empty bank", status: http.StatusOK, body: `{"available_count":0,"credits":[]}`, wantErr: ErrNoEligibleCodexResetCredit},
+		{name: "expired card", status: http.StatusOK, body: `{"available_count":1,"credits":[{"id":"expired","status":"available","expires_at":"2000-01-01T00:00:00Z"}]}`, wantErr: ErrNoEligibleCodexResetCredit},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			consumeCalls := 0
+			client := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+				if req.URL == CodexResetCreditsURL && req.Method == http.MethodGet {
+					return management.ApiCallResponse{StatusCode: testCase.status, Body: json.RawMessage(testCase.body)}, nil
+				}
+				consumeCalls++
+				return management.ApiCallResponse{StatusCode: http.StatusOK, Body: json.RawMessage(`{"code":"reset"}`)}, nil
+			}}
+			_, err := NewService(client).RedeemCodexCredit(context.Background(), management.AuthFile{AuthIndex: "auth-codex"}, "")
+			if !errors.Is(err, testCase.wantErr) || consumeCalls != 0 {
+				t.Fatalf("unusable credit bank: err=%v (want %v) consume calls=%d, want rejection without consumption", err, testCase.wantErr, consumeCalls)
+			}
+		})
+	}
+}
+
+func TestRedeemCodexCreditSkipsUnusableCardsAndOrdersByExpiryThenGrant(t *testing.T) {
+	// Padded whitespace on the winning credit verifies selection normalizes
+	// status/ID the same way parseCodexResetCreditsSummary does.
+	const bank = `{"available_count":5,"credits":[
+        {"id":"undated","status":"available","granted_at":"2020-01-01T00:00:00Z"},
+        {"id":"expired","status":"available","expires_at":"2000-01-01T00:00:00Z"},
+        {"id":"clock-expired","status":"available","expires_at":"2098-01-01T00:00:00Z"},
+        {"id":"spent","status":"used","expires_at":"2098-01-01T00:00:00Z"},
+        {"id":"wrong-reset-type","status":"available","reset_type":"other","expires_at":"2098-01-01T00:00:00Z"},
+        {"id":"later-grant","status":"available","granted_at":"2026-11-26T00:00:00Z","expires_at":"2099-01-01T00:00:00Z"},
+        {"id":" earlier-grant ","status":" available ","granted_at":"2026-11-13T00:00:00Z","expires_at":"2099-01-01T00:00:00Z"}
+    ]}`
+	consumeCalls := 0
+	client := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+		if req.URL == CodexResetCreditsURL {
+			return management.ApiCallResponse{StatusCode: http.StatusOK, Body: json.RawMessage(bank)}, nil
+		}
+		consumeCalls++
+		var body struct {
+			CreditID string `json:"credit_id"`
+		}
+		if err := json.Unmarshal([]byte(req.Data), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.CreditID != "earlier-grant" {
+			t.Errorf("credit_id = %q, want earliest eligible expiry and then earliest grant", body.CreditID)
+		}
+		return management.ApiCallResponse{StatusCode: http.StatusOK, Body: json.RawMessage(`{"code":"reset"}`)}, nil
+	}}
+	// A card that still appears valid to wall time has expired under this clock.
+	svc := NewServiceWithClock(client, func() time.Time {
+		return time.Date(2098, time.December, 31, 0, 0, 0, 0, time.UTC)
+	})
+	if redeemedID, err := svc.RedeemCodexCredit(context.Background(), management.AuthFile{AuthIndex: "auth-codex"}, ""); err != nil {
+		t.Fatal(err)
+	} else if redeemedID != "earlier-grant" {
+		t.Errorf("redeemed credit ID = %q, want earlier-grant", redeemedID)
+	}
+	if consumeCalls != 1 {
+		t.Fatalf("consume calls = %d, want exactly one", consumeCalls)
+	}
+}
+
+func TestRedeemCodexCreditHonorsExplicitCreditIDAndFailsClosedWhenUnavailable(t *testing.T) {
+	t.Run("redeems explicitly requested non-earliest credit", func(t *testing.T) {
+		var sentCreditID string
+		client := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+			if req.URL == CodexResetCreditsURL {
+				return management.ApiCallResponse{StatusCode: http.StatusOK, Body: json.RawMessage(availableCodexResetCreditsJSON)}, nil
+			}
+			var body struct {
+				CreditID string `json:"credit_id"`
+			}
+			if err := json.Unmarshal([]byte(req.Data), &body); err != nil {
+				t.Fatal(err)
+			}
+			sentCreditID = body.CreditID
+			return management.ApiCallResponse{StatusCode: http.StatusOK, Body: json.RawMessage(`{"code":"reset"}`)}, nil
+		}}
+		redeemedID, err := NewService(client).RedeemCodexCredit(context.Background(), management.AuthFile{AuthIndex: "auth-codex"}, " credit-latest-expiry ")
+		if err != nil {
+			t.Fatalf("RedeemCodexCredit error: %v", err)
+		}
+		if sentCreditID != "credit-latest-expiry" || redeemedID != "credit-latest-expiry" {
+			t.Fatalf("sent=%q returned=%q, want credit-latest-expiry", sentCreditID, redeemedID)
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		requested string
+	}{
+		{name: "unknown id", requested: "credit-missing"},
+		{name: "spent card", requested: "spent"},
+		{name: "expired card", requested: "expired"},
+	} {
+		t.Run("refuses "+tc.name+" without falling back", func(t *testing.T) {
+			const bank = `{"available_count":2,"credits":[
+				{"id":"valid-earliest","status":"available","expires_at":"2099-01-01T00:00:00Z"},
+				{"id":"spent","status":"used","expires_at":"2099-02-01T00:00:00Z"},
+				{"id":"expired","status":"available","expires_at":"2000-01-01T00:00:00Z"}
+			]}`
+			consumeCalls := 0
+			client := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+				if req.URL == CodexResetCreditsURL {
+					return management.ApiCallResponse{StatusCode: http.StatusOK, Body: json.RawMessage(bank)}, nil
+				}
+				consumeCalls++
+				return management.ApiCallResponse{StatusCode: http.StatusOK, Body: json.RawMessage(`{"code":"reset"}`)}, nil
+			}}
+			redeemedID, err := NewService(client).RedeemCodexCredit(context.Background(), management.AuthFile{AuthIndex: "auth-codex"}, tc.requested)
+			if !errors.Is(err, ErrRequestedCodexResetCreditUnavailable) || redeemedID != "" || consumeCalls != 0 {
+				t.Fatalf("requested %q: id=%q err=%v consumeCalls=%d, want ErrRequestedCodexResetCreditUnavailable with 0 consumes", tc.requested, redeemedID, err, consumeCalls)
 			}
 		})
 	}
@@ -342,7 +503,7 @@ func TestRefreshCredentialQuotaAttachesClaudeResetGrants(t *testing.T) {
 			return management.ApiCallResponse{}, errors.New("unimplemented")
 		},
 	}
-	result, err := NewService(client).RefreshCredentialQuota(context.Background(), management.AuthFile{
+	result, err := NewService(client).WithClaudeResetGrantsDelay(0).RefreshCredentialQuota(context.Background(), management.AuthFile{
 		AuthIndex: "auth-claude",
 		Name:      "claude.json",
 		Type:      "claude",
@@ -413,7 +574,7 @@ func TestServiceAllProvidersContract(t *testing.T) {
 		},
 	}
 
-	svc := NewService(client)
+	svc := NewService(client).WithClaudeResetGrantsDelay(0)
 
 	// 1. Antigravity
 	agFile := management.AuthFile{
@@ -554,7 +715,7 @@ func TestCodexRenewalPrefersLiveSubscriptionOverStaleSnapshot(t *testing.T) {
 				subscriptionURL = req.URL
 				return management.ApiCallResponse{
 					StatusCode: 200,
-					Body:       json.RawMessage(`{"plan_type":"plus","active_until":"2026-09-29T14:02:31Z","will_renew":true}`),
+					Body:       json.RawMessage(`{"plan_type":"plus","active_start":"2026-08-29T14:02:31Z","active_until":"2026-09-29T14:02:31Z","billing_period":"monthly","will_renew":true}`),
 				}, nil
 			case req.URL == CodexUsageURL:
 				return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(codexUsageFixture)}, nil
@@ -578,12 +739,19 @@ func TestCodexRenewalPrefersLiveSubscriptionOverStaleSnapshot(t *testing.T) {
 
 	// The reported symptom was the 2026-08-29 snapshot surfacing as the renewal
 	// date. The live window must win.
+	wantStart := time.Date(2026, 8, 29, 14, 2, 31, 0, time.UTC).UnixMilli()
 	want := time.Date(2026, 9, 29, 14, 2, 31, 0, time.UTC).UnixMilli()
+	if res.Plan.StartsAtMS == nil || *res.Plan.StartsAtMS != wantStart {
+		t.Errorf("StartsAtMS = %v, want the live %d", res.Plan.StartsAtMS, wantStart)
+	}
 	if res.Plan.ExpiresAtMS == nil || *res.Plan.ExpiresAtMS != want {
 		t.Errorf("ExpiresAtMS = %v, want the live %d", res.Plan.ExpiresAtMS, want)
 	}
 	if res.Plan.ExpiresSource != PlanSourceLiveSubscription {
 		t.Errorf("ExpiresSource = %q, want %q", res.Plan.ExpiresSource, PlanSourceLiveSubscription)
+	}
+	if res.Plan.BillingPeriod != BillingPeriodMonthly {
+		t.Errorf("BillingPeriod = %q, want %q", res.Plan.BillingPeriod, BillingPeriodMonthly)
 	}
 	if res.Plan.IsAutoRenewing == nil || !*res.Plan.IsAutoRenewing {
 		t.Errorf("IsAutoRenewing = %v, want true", res.Plan.IsAutoRenewing)
@@ -613,9 +781,13 @@ func TestCodexRenewalFallsBackToTaggedSnapshotWhenProbeFails(t *testing.T) {
 	// lower bound instead of a verified renewal date.
 	// The snapshot label must not be left behind by a parser that described a
 	// different instant: here the plan had no expiry, so no label can survive.
+	wantStart := time.Date(2026, 7, 29, 14, 2, 31, 0, time.UTC).UnixMilli()
 	want := time.Date(2026, 8, 29, 14, 2, 31, 0, time.UTC).UnixMilli()
 	if res.Plan == nil || res.Plan.ExpiresAtMS == nil || *res.Plan.ExpiresAtMS != want {
 		t.Fatalf("plan = %+v, want the snapshot expiry %d", res.Plan, want)
+	}
+	if res.Plan.StartsAtMS == nil || *res.Plan.StartsAtMS != wantStart {
+		t.Errorf("StartsAtMS = %v, want the snapshot start %d", res.Plan.StartsAtMS, wantStart)
 	}
 	if res.Plan.ExpiresLabel != "" {
 		t.Errorf("ExpiresLabel = %q, want empty for a snapshot bound", res.Plan.ExpiresLabel)
@@ -872,11 +1044,114 @@ func TestRefreshClaudeKeepsBalancesWithoutAProfile(t *testing.T) {
 		}
 		return management.ApiCallResponse{StatusCode: 500}, nil
 	}}
-	result, err := NewService(client).RefreshCredentialQuota(context.Background(), management.AuthFile{AuthIndex: "cl-2", Name: "claude.json", Type: "claude", Provider: "claude"}, nil)
+	result, err := NewService(client).WithClaudeResetGrantsDelay(0).RefreshCredentialQuota(context.Background(), management.AuthFile{AuthIndex: "cl-2", Name: "claude.json", Type: "claude", Provider: "claude"}, nil)
 	if err != nil {
 		t.Fatalf("RefreshCredentialQuota error: %v", err)
 	}
 	if result.Plan == nil || result.Plan.PlanLabel != "" || len(result.Plan.Balances) != 1 || result.Plan.ExtraUsage == nil {
 		t.Fatalf("plan = %+v, want an unlabelled plan carrying the balance and extra usage", result.Plan)
+	}
+}
+
+func TestCodexResetCreditsErrorSurfacingAndAccountIDGuards(t *testing.T) {
+	if got := resolveCodexAccountID(management.AuthFile{Account: "owner@example.com"}); got != "" {
+		t.Fatalf("resolveCodexAccountID(email) = %q, want empty", got)
+	}
+	if got := resolveCodexAccountID(management.AuthFile{
+		Account: "owner@example.com",
+		Quota:   map[string]any{"account_id": "acct-from-quota"},
+	}); got != "acct-from-quota" {
+		t.Fatalf("resolveCodexAccountID(email+quota) = %q, want acct-from-quota", got)
+	}
+
+	// Dedicated endpoint error with no usage credits still surfaces an error struct.
+	errClient := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+		return management.ApiCallResponse{StatusCode: http.StatusForbidden, Body: json.RawMessage(`{"message":"forbidden"}`)}, nil
+	}}
+	gotErr := NewService(errClient).fetchCodexResetCredits(context.Background(), management.AuthFile{AuthIndex: "cx-err"}, nil, nil)
+	if gotErr == nil || !strings.Contains(gotErr.Error, "HTTP 403") {
+		t.Fatalf("dedicated 403 with nil usageCredits = %+v, want Error containing HTTP 403", gotErr)
+	}
+
+	// Dedicated endpoint error preserves usageCredits count while surfacing the error.
+	gotFallback := NewService(errClient).fetchCodexResetCredits(context.Background(), management.AuthFile{AuthIndex: "cx-err"}, nil, &CodexResetCreditsInfo{AvailableCount: 2})
+	if gotFallback == nil || gotFallback.AvailableCount != 2 || !strings.Contains(gotFallback.Error, "HTTP 403") {
+		t.Fatalf("dedicated 403 with usageCredits = %+v, want count=2 and HTTP 403 error", gotFallback)
+	}
+
+	// Dedicated endpoint omitting available_count with numeric timestamps derives count from credits.
+	numericClient := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+		return management.ApiCallResponse{
+			StatusCode: http.StatusOK,
+			Body:       json.RawMessage(`{"credits":[{"id":"c1","status":"available","expires_at":1776000000},{"id":"c2","status":"available","expires_at":1777000000}]}`),
+		}, nil
+	}}
+	gotNumeric := NewService(numericClient).fetchCodexResetCredits(context.Background(), management.AuthFile{AuthIndex: "cx-num"}, nil, nil)
+	if gotNumeric == nil || gotNumeric.AvailableCount != 2 || len(gotNumeric.Credits) != 2 || gotNumeric.Error != "" {
+		t.Fatalf("numeric credits without available_count = %+v, want count=2 and 2 credits", gotNumeric)
+	}
+}
+
+func TestRefreshClaudeResetGrantsPreservesPriorOnFailureAndSpacesRequest(t *testing.T) {
+	priorGrants := []ClaudeResetGrant{{ID: "grant-keep", Label: "Weekly", ResetsTotal: 2, ResetsLeft: 1}}
+	rem := 70.0
+	prior := &NormalizedQuota{
+		AuthIndex:   "cl-keep",
+		Provider:    "claude",
+		Windows:     []QuotaWindow{{ID: "five_hour", RemainingPercent: &rem}},
+		ResetGrants: priorGrants,
+	}
+
+	var usageAt, grantsAt time.Time
+	client := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+		switch {
+		case strings.Contains(req.URL, "cedar_ember"):
+			grantsAt = time.Now()
+			return management.ApiCallResponse{StatusCode: http.StatusTooManyRequests, Body: json.RawMessage(`{"error":"rate_limited"}`)}, nil
+		case strings.Contains(req.URL, "oauth/usage"):
+			usageAt = time.Now()
+			return management.ApiCallResponse{StatusCode: http.StatusOK, Body: json.RawMessage(`{"five_hour":{"utilization":20}}`)}, nil
+		case strings.Contains(req.URL, "oauth/profile"):
+			return management.ApiCallResponse{StatusCode: http.StatusOK, Body: json.RawMessage(`{"account":{"has_claude_pro":true}}`)}, nil
+		}
+		return management.ApiCallResponse{StatusCode: http.StatusNotFound}, nil
+	}}
+
+	svc := NewService(client)
+	if svc.claudeGrantsDelay != DefaultClaudeResetGrantsDelay {
+		t.Fatalf("default claudeGrantsDelay = %v, want %v", svc.claudeGrantsDelay, DefaultClaudeResetGrantsDelay)
+	}
+	const shortDelay = 25 * time.Millisecond
+	file := management.AuthFile{AuthIndex: "cl-keep", Name: "claude.json", Type: "claude", Provider: "claude"}
+	res, err := svc.WithClaudeResetGrantsDelay(shortDelay).RefreshCredentialQuota(context.Background(), file, prior)
+	if err != nil {
+		t.Fatalf("RefreshCredentialQuota error: %v", err)
+	}
+	if len(res.ResetGrants) != 1 || res.ResetGrants[0].ID != "grant-keep" {
+		t.Fatalf("ResetGrants = %+v, want prior grant preserved on 429", res.ResetGrants)
+	}
+	if res.ResetGrantsError != ClaudeResetGrantsErrorRateLimited {
+		t.Fatalf("ResetGrantsError = %q, want %q", res.ResetGrantsError, ClaudeResetGrantsErrorRateLimited)
+	}
+	if gap := grantsAt.Sub(usageAt); gap < shortDelay-5*time.Millisecond {
+		t.Fatalf("gap between usage and grants = %v, want at least ~%v", gap, shortDelay)
+	}
+
+	// Deferred and stale readings also preserve prior ResetGrants and ResetGrantsError.
+	deferred := svc.DeferredReading(file, res, time.Now().Add(time.Minute))
+	if len(deferred.ResetGrants) != 1 || deferred.ResetGrants[0].ID != "grant-keep" || deferred.ResetGrantsError != ClaudeResetGrantsErrorRateLimited {
+		t.Fatalf("DeferredReading lost reset grants: %+v", deferred)
+	}
+
+	// Context cancellation aborts the grants delay immediately.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, errCode := NewService(client).WithClaudeResetGrantsDelay(5*time.Second).fetchClaudeResetGrants(cancelCtx, file)
+	if errCode != ClaudeResetGrantsErrorUpstream || time.Since(start) > time.Second {
+		t.Fatalf("canceled grants delay returned (%q, %v), want immediate upstream_error", errCode, time.Since(start))
 	}
 }

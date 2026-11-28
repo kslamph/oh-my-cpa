@@ -3,15 +3,28 @@ import clsx from 'clsx';
 import { MetaLine } from '../../components/common/MetaLine';
 import React from 'react';
 import { Button } from '@/components/ui/button';
-import { CodeOutlined, SyncOutlined } from '../../components/icons';
+import { CodeOutlined, InsightsOutlined, SyncOutlined } from '../../components/icons';
 import { useT } from '../../i18n';
 import type { QuotaItem } from '../../types/quota';
-import { formatObservedAgo, formatQuotaMetric, formatQuotaMoney, formatSnapshotRenewalBound, formatTimeWithCountdown, quotaEmptyStateKey, quotaPayloadSummary, quotaPlanLabel } from './quotaFormat';
+import {
+  claudeResetGrantTotalLeft,
+  formatObservedAgo,
+  formatQuotaMetric,
+  formatQuotaMoney,
+  formatSnapshotRenewalBound,
+  formatTimeWithCountdown,
+  quotaEmptyStateKey,
+  quotaPayloadSummary,
+  quotaPlanLabel,
+} from './quotaFormat';
 import { QuotaWindowCards } from './QuotaWindowCards';
 import { QuotaResetCards } from './QuotaResetCards';
+import QuotaCapacityDialog from './QuotaCapacityDialog';
+import { useQuotaCapacityBlocked, type QuotaCapacityOwner } from './QuotaCapacityButton';
+import { quotaSubscriptionPeriodKey } from './quotaCapacity';
 import { ToolButton } from '../../components/common/ToolButton';
 import { AppModal } from '../../components/common/AppModal';
-import { orderQuotaWindows } from './quotaWindowSelection';
+import { isEstimableQuotaWindow, orderQuotaWindows } from './quotaWindowSelection';
 import { quotaStatusTag } from './quotaStatusTag';
 import { outlivedResetLine, refreshFailureLine } from './quotaAttempt';
 import styles from './QuotaPresentation.module.css';
@@ -32,7 +45,7 @@ interface CredentialQuotaBodyProps {
   isRefreshing?: boolean;
   onRefresh?: (authIndex: string) => void;
   onClearCooldown?: (authIndex: string) => void;
-  onRedeemCredit?: (authIndex: string) => void;
+  onRedeemCredit?: (authIndex: string, creditId?: string) => unknown | Promise<unknown>;
 }
 
 /**
@@ -55,9 +68,40 @@ export const CredentialQuotaBody: React.FC<CredentialQuotaBodyProps> = ({
   useTimeZone();
   const t = useT();
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = React.useState(false);
+  const [isSubscriptionOpen, setIsSubscriptionOpen] = React.useState(false);
+  const [hasOpenedSubscription, setHasOpenedSubscription] = React.useState(false);
+  const [prevAuthIndex, setPrevAuthIndex] = React.useState(item.auth_index);
+  if (prevAuthIndex !== item.auth_index) {
+    setPrevAuthIndex(item.auth_index);
+    setIsSubscriptionOpen(false);
+    setHasOpenedSubscription(false);
+  }
+  const isCapacityBlocked = useQuotaCapacityBlocked();
+  React.useEffect(() => {
+    if (isCapacityBlocked && isSubscriptionOpen) setIsSubscriptionOpen(false);
+  }, [isCapacityBlocked, isSubscriptionOpen]);
   const windows = orderQuotaWindows(item.windows ?? []);
+  const standardCapacityWindows = windows.filter((window) => window.scope === 'standard' && isEstimableQuotaWindow(window));
+  const subscriptionPeriodKey = quotaSubscriptionPeriodKey(item, nowMS);
+  const hasSubscriptionCycle = subscriptionPeriodKey !== null;
+  const owner: QuotaCapacityOwner = {
+    authIndex: item.auth_index,
+    credentialName: credentialLabel,
+    mark: credentialMark,
+    subscriptionPeriodKey,
+  };
   const planLabel = quotaPlanLabel(item.plan, t);
   const availableCredits = item.reset_credits?.available_count ?? 0;
+  const availableClaudeResets = claudeResetGrantTotalLeft(item.reset_grants, nowMS);
+  const normalizedProvider = item.provider?.trim().toLowerCase();
+  const isObserved = !item.disabled
+    && item.status !== 'idle'
+    && item.status !== 'loading'
+    && (windows.length > 0 || Boolean(item.plan) || Boolean(item.reset_credits) || item.reset_grants_observed === true || (item.reset_grants?.length ?? 0) > 0 || item.status === 'unpublished');
+  const hasCodexResetEvidence = item.reset_credits != null;
+  const hasClaudeResetEvidence = item.reset_grants_observed === true || Array.isArray(item.reset_grants);
+  const showCodexZeroReset = isObserved && normalizedProvider === 'codex' && hasCodexResetEvidence && availableCredits === 0 && !item.reset_credits?.error;
+  const showClaudeZeroReset = isObserved && normalizedProvider === 'claude' && hasClaudeResetEvidence && availableClaudeResets === 0 && !item.reset_grants_error;
   const creditBalanceText = item.plan?.credits?.unlimited
     ? t('quota.credits_unlimited')
     : item.plan?.credits?.balance;
@@ -114,6 +158,20 @@ export const CredentialQuotaBody: React.FC<CredentialQuotaBodyProps> = ({
         </div>
         <div className={styles['quota-tools']}>
           <span className={styles['card-meta-time']}>{formatObservedAgo(item.observed_at_ms, nowMS, t)}</span>
+          {hasSubscriptionCycle && (
+            <ToolButton
+              size="sm"
+              variant="ghost"
+              icon={<InsightsOutlined />}
+              label={t('quota.subscription_cycle_open')}
+              aria-haspopup="dialog"
+              onClick={() => {
+                if (isCapacityBlocked) return;
+                setHasOpenedSubscription(true);
+                setIsSubscriptionOpen(true);
+              }}
+            />
+          )}
           {hasDiagnostics && (
             <ToolButton size="sm" variant="ghost" icon={<CodeOutlined />} label={t('omc.quota_diagnostics')} onClick={() => setIsDiagnosticsOpen(true)} />
           )}
@@ -204,7 +262,7 @@ export const CredentialQuotaBody: React.FC<CredentialQuotaBodyProps> = ({
         </div>
       )}
 
-      {(planLabel || item.plan?.expires_at_ms || creditBalanceText || extraUsage || metrics.length > 0) && (
+      {(planLabel || item.plan?.expires_at_ms || creditBalanceText || extraUsage || metrics.length > 0 || showCodexZeroReset || showClaudeZeroReset) && (
         <div className={styles['meta-row']}>
           {planLabel && (
             <span className={styles['meta-item']}>
@@ -271,6 +329,18 @@ export const CredentialQuotaBody: React.FC<CredentialQuotaBodyProps> = ({
               <span className={styles['meta-value']}>{formatQuotaMetric(metric)}</span>
             </span>
           ))}
+          {showCodexZeroReset && (
+            <span className={styles['meta-item']} data-reset-zero="codex">
+              <span className={styles['meta-label']}>{t('quota.reset_credits_title')}</span>
+              <span className={styles['meta-value']}>0</span>
+            </span>
+          )}
+          {showClaudeZeroReset && (
+            <span className={styles['meta-item']} data-reset-zero="claude">
+              <span className={styles['meta-label']}>{t('quota.resets_title')}</span>
+              <span className={styles['meta-value']}>0</span>
+            </span>
+          )}
         </div>
       )}
 
@@ -280,20 +350,35 @@ export const CredentialQuotaBody: React.FC<CredentialQuotaBodyProps> = ({
           nowMS={nowMS}
           provider={item.provider}
           observedAtMS={item.observed_at_ms}
-          owner={{ authIndex: item.auth_index, credentialName: credentialLabel, mark: credentialMark }}
+          owner={owner}
         />
       ) : (
         <div className={styles['no-window']}>{t(quotaEmptyStateKey(item))}</div>
       )}
 
+      {hasOpenedSubscription && (
+        <QuotaCapacityDialog
+          open={isSubscriptionOpen && !isCapacityBlocked}
+          onClose={() => setIsSubscriptionOpen(false)}
+          owner={owner}
+          window={standardCapacityWindows[0]}
+          windows={standardCapacityWindows}
+          initialTab="subscription_cycle"
+        />
+      )}
+
 
       <QuotaResetCards
+        key={item.auth_index}
         credits={item.reset_credits}
         grants={item.reset_grants}
         pluginCards={item.plan?.reset_cards}
+        grantsError={item.reset_grants_error}
+        credentialLabel={credentialLabel}
         nowMS={nowMS}
         isDemo={isDemo}
-        onRedeem={canRedeem ? () => onRedeemCredit?.(item.auth_index) : undefined}
+        isRedeeming={isRefreshing}
+        onRedeem={canRedeem ? (creditId) => onRedeemCredit?.(item.auth_index, creditId) : undefined}
       />
 
       {balances.length > 0 && (

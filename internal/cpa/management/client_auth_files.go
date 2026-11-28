@@ -3,6 +3,7 @@ package management
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"mime/multipart"
@@ -176,6 +177,7 @@ type AuthFile struct {
 	Name      string `json:"name"`
 	Type      string `json:"type"`
 	Provider  string `json:"provider"`
+	Prefix    string `json:"prefix,omitempty"`
 	// OAuthProvider is the login entry that issued the credential, for a plugin
 	// that declares several (Harbor and Harbor CN share the type "harbor"). Gateways
 	// that do not report it leave it empty.
@@ -224,17 +226,65 @@ type AuthFile struct {
 	LastRefresh json.RawMessage `json:"last_refresh"`
 }
 
-// CodexChatgptAccountID extracts the ChatGPT account id from CPA-projected
-// id_token claims. CPA returns decoded JSON claims (never the raw JWT), and
-// older builds omit the field entirely, so every shape degrades to "".
-func (f AuthFile) CodexChatgptAccountID() string {
+func (f AuthFile) idTokenClaims() map[string]any {
 	if len(f.IDToken) == 0 {
-		return ""
+		return nil
 	}
 	var claims map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(f.IDToken))
 	decoder.UseNumber()
+	if err := decoder.Decode(&claims); err == nil && len(claims) > 0 {
+		return flattenIDTokenClaims(claims)
+	}
+	var rawJWT string
+	if err := json.Unmarshal(f.IDToken, &rawJWT); err != nil {
+		return nil
+	}
+	return decodeJWTClaims(rawJWT)
+}
+
+func decodeJWTClaims(rawJWT string) map[string]any {
+	parts := strings.Split(strings.TrimSpace(rawJWT), ".")
+	if len(parts) != 3 || parts[1] == "" {
+		return nil
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil || len(payload) == 0 {
+		return nil
+	}
+	var claims map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.UseNumber()
 	if err := decoder.Decode(&claims); err != nil || len(claims) == 0 {
+		return nil
+	}
+	return flattenIDTokenClaims(claims)
+}
+
+// flattenIDTokenClaims lifts OpenAI's nested auth claim object onto the top-level
+// map so callers read the same claim names whether CPA projected flat fields or
+// forwarded the raw JWT payload.
+func flattenIDTokenClaims(claims map[string]any) map[string]any {
+	nested, ok := claims["https://api.openai.com/auth"].(map[string]any)
+	if !ok || len(nested) == 0 {
+		return claims
+	}
+	merged := make(map[string]any, len(claims)+len(nested))
+	for k, v := range claims {
+		merged[k] = v
+	}
+	for k, v := range nested {
+		merged[k] = v
+	}
+	return merged
+}
+
+// CodexChatgptAccountID extracts the ChatGPT account id from CPA-projected
+// id_token claims or a raw JWT string. Older builds omit the field entirely, so
+// every unrecognized shape degrades to "".
+func (f AuthFile) CodexChatgptAccountID() string {
+	claims := f.idTokenClaims()
+	if claims == nil {
 		return ""
 	}
 	for _, key := range []string{"chatgpt_account_id", "chatgptAccountId"} {
@@ -248,16 +298,11 @@ func (f AuthFile) CodexChatgptAccountID() string {
 // CodexPlanType extracts the plan type from CPA-projected id_token claims
 // (e.g. "plus"). Empty when the build does not project the claim.
 func (f AuthFile) CodexPlanType() string {
-	if len(f.IDToken) == 0 {
+	claims := f.idTokenClaims()
+	if claims == nil {
 		return ""
 	}
-	var claims map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(f.IDToken))
-	decoder.UseNumber()
-	if err := decoder.Decode(&claims); err != nil || len(claims) == 0 {
-		return ""
-	}
-	for _, key := range []string{"plan_type", "planType"} {
+	for _, key := range []string{"plan_type", "planType", "chatgpt_plan_type"} {
 		if value, ok := claims[key].(string); ok && strings.TrimSpace(value) != "" {
 			return strings.ToLower(strings.TrimSpace(value))
 		}
@@ -265,20 +310,26 @@ func (f AuthFile) CodexPlanType() string {
 	return ""
 }
 
+// CodexSubscriptionActiveStart extracts the subscription start from
+// CPA-projected id_token claims as a Unix-millisecond instant. Zero and false
+// mean the build did not project the claim.
+func (f AuthFile) CodexSubscriptionActiveStart() (int64, bool) {
+	return f.idTokenInstant("chatgpt_subscription_active_start", "chatgptSubscriptionActiveStart", "subscription_active_start", "subscriptionActiveStart")
+}
+
 // CodexSubscriptionActiveUntil extracts the subscription expiry from
 // CPA-projected id_token claims as a Unix-millisecond instant. Zero and false
 // mean the build did not project the claim.
 func (f AuthFile) CodexSubscriptionActiveUntil() (int64, bool) {
-	if len(f.IDToken) == 0 {
+	return f.idTokenInstant("chatgpt_subscription_active_until", "chatgptSubscriptionActiveUntil", "subscription_active_until", "subscriptionActiveUntil")
+}
+
+func (f AuthFile) idTokenInstant(keys ...string) (int64, bool) {
+	claims := f.idTokenClaims()
+	if claims == nil {
 		return 0, false
 	}
-	var claims map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(f.IDToken))
-	decoder.UseNumber()
-	if err := decoder.Decode(&claims); err != nil || len(claims) == 0 {
-		return 0, false
-	}
-	for _, key := range []string{"chatgpt_subscription_active_until", "chatgptSubscriptionActiveUntil", "subscription_active_until", "subscriptionActiveUntil"} {
+	for _, key := range keys {
 		value, ok := claims[key]
 		if !ok || value == nil {
 			continue
