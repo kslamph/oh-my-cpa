@@ -9,8 +9,9 @@ import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { Segmented } from '@/components/ui/segmented';
 import { Switch } from '../components/common/Switch';
-import { PlusOutlined } from '../components/icons';
-import { isChineseLanguage, useT, useI18n, LANGUAGES } from '../i18n';
+import { ArrowDownOutlined, ArrowUpOutlined, PlusOutlined } from '../components/icons';
+import { isChineseLanguage, useT, useI18n } from '../i18n';
+import { LanguageSelect } from '../components/common/LanguageSelect';
 import { useIsNarrowViewport } from '../hooks/useIsNarrowViewport';
 import { useTheme } from '../theme/ThemeContext';
 import {
@@ -125,11 +126,23 @@ const RISE_HUE_LABEL_KEYS: Record<RiseHue, MessageKey> = {
   success: 'omc.trend_rise_green',
 };
 
+/** Live arrow-pair swatch for the change-colour convention picker, reading the active palette's mixed trend tokens. */
+const TrendConventionGlyphs: React.FC<{ riseHue: RiseHue }> = ({ riseHue }) => {
+  const upClass = riseHue === 'danger' ? 'trend-convention-glyph-danger' : 'trend-convention-glyph-success';
+  const downClass = riseHue === 'danger' ? 'trend-convention-glyph-success' : 'trend-convention-glyph-danger';
+  return (
+    <span className="trend-convention-glyphs">
+      <ArrowUpOutlined className={upClass} />
+      <ArrowDownOutlined className={downClass} />
+    </span>
+  );
+};
+
 export const OmcSettingsPage: React.FC = () => {
   const t = useT();
   const location = useLocation();
   const timezone = useTimeZoneSetting();
-  const { lang, setLang } = useI18n();
+  const { lang } = useI18n();
   const {
     style,
     setStyle,
@@ -270,7 +283,11 @@ export const OmcSettingsPage: React.FC = () => {
           control={
             <Segmented
               value={preferences.riseHue}
-              options={RISE_HUES.map((value) => ({ value, label: t(RISE_HUE_LABEL_KEYS[value]) }))}
+              options={RISE_HUES.map((value) => ({
+                value,
+                icon: <TrendConventionGlyphs riseHue={value} />,
+                label: t(RISE_HUE_LABEL_KEYS[value]),
+              }))}
               onChange={(next) => setRiseHue(next as RiseHue)}
               aria-label={t('omc.trend_colour')}
               vertical={isNarrow}
@@ -281,27 +298,7 @@ export const OmcSettingsPage: React.FC = () => {
         <FontSettings />
         <SettingRow
           label={t('omc.language')}
-          control={
-            <Segmented
-              value={lang}
-              options={LANGUAGES.map((language) => ({
-                value: language.id,
-                label: language.name,
-              }))}
-              onChange={(next) => {
-                const picked = LANGUAGES.find((language) => language.id === next);
-                if (picked) setLang(picked.id);
-              }}
-              aria-label={t('omc.language')}
-              vertical={isNarrow}
-              block={isNarrow}
-              // Each option carries its language's endonym rather than a translated name: a
-              // reader who cannot read the console's current language has to be able to find
-              // their own here. The endonym is also what keeps this row inside its card on a
-              // phone - a translated "Simplified Chinese" measured wider than the track the
-              // narrow-layout rule hands this picker.
-            />
-          }
+          control={<LanguageSelect aria-label={t('omc.language')} />}
         />
         <SettingRow
           label={t('omc.reduced_motion')}

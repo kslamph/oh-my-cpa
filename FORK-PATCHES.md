@@ -83,21 +83,6 @@ They pair with our CPA fork (`~/goproj/CLIProxyAPI`, branch `custom`).
 - Run on 2026-11-18 for the deepseek models; the deployed OMC binary does not contain it (tool only).
 - Drop when: upstream gains a re-price action.
 
-## O6 - the caller's address, not the connector's (`local-only`, read-side)
-- CPA behind a tunnel connects from loopback and names the caller only in
-  `resolved_client_ip`, which it publishes when `server.trusted-proxies` trusts that connector
-  (`["127.0.0.1", "::1"]`, set on LXC 115 on 2026-11-18). Ingestion keeps that address in
-  `usage_events.client_ip` (`internal/usage/decode.go`, `clientAddress`), falling back to the raw
-  peer for a gateway that does not publish it.
-- Records written before that change - and queue records CPA produced before it - still hold the
-  loopback peer. The detail projection reads the last hop of their stored `x_forwarded_for` chain
-  instead (`internal/usage/client_address.go`, used by `projectUsageEventDetail`). No backfill:
-  the stored history is untouched, and the chain's rightmost entry is the one the outermost
-  trusted proxy appended, so an entry the caller wrote itself cannot win.
-- The drawer's X-Forwarded-For row keeps showing the whole chain as received.
-- Tests: `internal/usage/decode_test.go`, `internal/api/usage_events_test.go`.
-- Drop when: upstream OMC resolves the caller address itself.
-
 ## Dependency note
 `github.com/googleapis/enterprise-certificate-proxy` is bumped v0.3.21 -> v0.3.22: upstream
 retagged v0.3.21 (3 days after release) so the module no longer matches `go.sum`. Verified
@@ -111,6 +96,15 @@ against sum.golang.org. Drop when upstream OMC's own go.sum moves past v0.3.21.
 - `internal/repository/usage_facts.go` counts `failed = 1 AND fail_status_code = 499` into `client_aborts`; `QueryUsageProviderBuckets` exposes it on `UsageProviderBucketRow`; `foldProviderTraffic` (`internal/api/management_dashboard_providers.go`) subtracts `ClientAborts` from both `total` and `failure` so `GET /api/v1/management/dashboard/providers` (both the Dashboard Providers panel and Providers page `TrafficCell`) ignores client-initiated aborts without affecting Usage Events, Trends, or Dashboard KPI totals.
 - Tests: `TestUsageFactsTrackClientAborts` (`internal/repository/usage_facts_test.go`), `TestFoldProviderTrafficExcludesClientAborts` and `TestDashboardProvidersExcludesClientAbortsHTTP` (`internal/api/management_dashboard_providers_test.go`).
 
+## Retired (upstreamed in v0.4.18)
+- The caller's address instead of the tunnel connector: upstream PR `WizisCool/oh-my-cpa#800` (merged
+  2026-11-29) lands the same ingestion path plus `security.NormalizeClientIP` and a
+  `MaxForwardedForHops` fallback for a truncated chain. Take upstream's version; do not re-apply the
+  fork's earlier commit.
+- The delta colour setting: upstream PR `WizisCool/oh-my-cpa#796` (merged 2026-11-29) carries the
+  same `riseHue` preference; upstream reworded the row to "Change colour" / "Red up, green down".
+  Take upstream's version; do not re-apply the fork's earlier commit.
+
 ## Upstream release sync
 
 1. Start from a clean local deploy-branch tip, including unpublished fork commits. Check the official GitHub release (stable, not draft or prerelease), read every skipped release's notes, and review CPA requirements, database migrations and all changed fork paths. Check the pinned dependency workaround above before dropping it.
@@ -123,7 +117,7 @@ against sum.golang.org. Drop when upstream OMC's own go.sum moves past v0.3.21.
    git merge --no-ff --no-commit "$TAG"
    ```
 
-3. Preserve each applicable patch above. Treat overlapping routes, policy, config writes, quota, usage projections and locale keys as semantic review points even when Git auto-merges. Regenerate Swagger from merged source (`pnpm openapi:generate`); do not hand-merge generated JSON. Review ACL rename/delete, CPA quota observations, plugin reset cards, caller IP, routing graph, import and repricing tests. Do not rerun operator data tools against production for a release.
+3. Preserve each applicable patch above. Treat overlapping routes, policy, config writes, quota, usage projections and locale keys as semantic review points even when Git auto-merges. Regenerate Swagger from merged source (`pnpm openapi:generate`); do not hand-merge generated JSON. Review ACL rename/delete, CPA quota observations, plugin reset cards, routing graph, import and repricing tests. Do not rerun operator data tools against production for a release.
 4. Install pinned dependencies (`pnpm install --frozen-lockfile`), then run `pnpm verify`, `pnpm lint:go`, `pnpm verify:build` and `pnpm verify:browser:smoke` against fake CPA. Stop on a failed prerequisite. If browser smoke builds again, reuse the verified native artifact via `OMCPA_BROWSER_BINARY` where practical. Commit and promote only with operator authorization; promote the exact tested revision by fast-forward, never a second independently resolved merge. Pushing is separate.
 5. Build a native fork binary from that clean committed revision. Record the fork version (`<upstream-tag>-custom.<n>`), full fork and upstream SHAs, build time, and artifact SHA-256. Never replace an existing custom version with different source. Deploy only with explicit authorization using the private runbook below.
 
