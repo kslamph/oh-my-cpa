@@ -110,8 +110,19 @@
    own sizes; narrower, they scale with the scene so the lanes still meet them. Two classes, so
    the scale wins over the map's sizes whichever stylesheet loads last. */
 .stage .scene {
+  --map-light: var(--accent);
+  --map-glow: color-mix(in srgb, var(--map-light) 22%, transparent);
+  --map-track: var(--fg);
+  --map-track-rest: 0.16;
+  --motion-route-cool: 600ms;
   --tile-size: calc(100cqi * 40 / 600);
   --hub-size: calc(100cqi * 80 / 600);
+}
+
+:global(:root[data-theme-mode='light']) .stage .scene {
+  --map-light: oklch(from var(--accent) calc(l + 0.2) calc(c + 0.06) h);
+  --map-glow: color-mix(in srgb, var(--map-light) 30%, transparent);
+  --map-track-rest: 0.2;
 }
 
 .anchor {
@@ -126,17 +137,81 @@
   animation-delay: 40ms;
 }
 
+.hub {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: var(--hub-size);
+}
+
 .orbits {
-  .stage & {
-    width: calc(100cqi * 184 / 600);
-    height: calc(100cqi * 184 / 600);
-  }
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(100cqi * 184 / 600);
+  height: calc(100cqi * 184 / 600);
+  overflow: visible;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.orbits circle {
+  fill: none;
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+}
+
+.orbit-outer {
+  stroke: color-mix(in srgb, var(--fg) 7%, transparent);
+  stroke-width: 1;
+}
+
+.orbit-inner {
+  stroke: color-mix(in srgb, var(--fg) 12%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 2 7;
+  animation: orbit-turn 40s linear infinite;
 }
 
 .hub-glow {
-  .stage & {
-    width: calc(100cqi * 150 / 600);
-    height: calc(100cqi * 150 / 600);
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(100cqi * 150 / 600);
+  height: calc(100cqi * 150 / 600);
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--map-glow) 0%, transparent 68%);
+  opacity: 0.6;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.hub-glow::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--map-light) 16%, transparent) 0%, transparent 64%);
+  content: '';
+  opacity: 0;
+  transition: opacity var(--motion-route-cool) ease-out;
+}
+
+.gateway {
+  width: var(--hub-size);
+  height: var(--hub-size);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-float);
+}
+
+.gateway > svg {
+  width: 44%;
+  height: auto;
+}
+
+@keyframes orbit-turn {
+  to {
+    transform: rotate(360deg);
   }
 }
 

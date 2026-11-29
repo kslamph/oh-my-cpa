@@ -141,9 +141,9 @@ function useExpiryClock(rolling: RoutingWindow | undefined, isRouteActive: boole
 }
 
 /**
- * The dashboard's live routing panel: the models called in the last minute, the
- * credentials and providers CPA sent them to, and each new request travelling
- * the map while the reader watches.
+ * The dashboard's live routing panel: the clients and keys that called in the
+ * last minute, the models they asked for, the credentials and providers CPA
+ * sent them to, and each new request travelling the map while the reader watches.
  *
  * Persisting the folded `RoutingWindow` in `QueryClient` (`ROUTING_WINDOW_CACHE_KEY`) lets route
  * revisits render the live topology at 0ms without flashing a 260px skeleton or rolling back to

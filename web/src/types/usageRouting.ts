@@ -1,4 +1,5 @@
 import type { UsageEvent } from './usageEvents';
+import { clientProductName, eventClientId } from './clientAgents';
 
 /**
  * The live routing panel's wire types and the pure model drawn from them.
@@ -83,6 +84,40 @@ export function targetIdOf(event: Pick<UsageEvent, 'auth_index' | 'provider'>): 
   return event.auth_index?.trim() ? `auth:${event.auth_index.trim()}` : `provider:${event.provider || ''}`;
 }
 
+type ClientEvent = Pick<UsageEvent, 'api_group_key' | 'api_group_label' | 'api_key_alias' | 'api_key_mask' | 'client_agent' | 'source'>;
+
+function isCallerKey(event: ClientEvent): boolean {
+  const label = event.api_group_label?.trim().toLowerCase();
+  return (label === 'api_key' || label === 'apikey') && Boolean(event.api_group_key?.trim());
+}
+
+function clientAgentName(event: ClientEvent): string | undefined {
+  const id = eventClientId(event);
+  if (!id) return undefined;
+  return clientProductName(id) ?? id;
+}
+
+/**
+ * The caller on the left of the map. A client key is identified by its
+ * fingerprint, never its mask, and by the program using it: one key shared by
+ * two clients is two callers on the map. Traffic without a key is identified by
+ * the client program the request record names.
+ */
+export function clientIdOf(event: ClientEvent): string {
+  const agent = eventClientId(event) || 'unknown';
+  if (isCallerKey(event)) return `key:${event.api_group_key!.trim()}:client:${agent}`;
+  if (agent !== 'unknown') return `client:${agent}`;
+  return `source:${event.source?.trim() || 'unknown'}`;
+}
+
+/** Alias first, then key mask, then the client program. A stored fingerprint is never a label. */
+export function clientNameOf(event: ClientEvent): string {
+  if (isCallerKey(event)) {
+    return event.api_key_alias?.trim() || event.api_key_mask?.trim() || clientAgentName(event) || '—';
+  }
+  return clientAgentName(event) || event.source?.trim() || '—';
+}
+
 export interface RoutingAttempt {
   event: UsageEvent;
   targetId: string;
@@ -92,6 +127,7 @@ export interface RoutingAttempt {
 export interface RoutingRoute {
   key: string;
   requestId?: string;
+  clientId: string;
   modelId: string;
   attempts: RoutingAttempt[];
   /** The newest record id of the route, which is what orders arrivals. */
@@ -120,6 +156,7 @@ export function groupRoutes(records: readonly UsageEvent[]): RoutingRoute[] {
     routes.push({
       key,
       requestId: events[0].request_id?.trim() || undefined,
+      clientId: clientIdOf(events[0]),
       modelId: modelIdOf(events[0]),
       attempts: events.map((event) => ({ event, targetId: targetIdOf(event) })),
       lastId: last.id,
@@ -128,6 +165,19 @@ export function groupRoutes(records: readonly UsageEvent[]): RoutingRoute[] {
     });
   }
   return routes.sort((left, right) => right.lastId - left.lastId);
+}
+
+export interface RoutingClientRow {
+  id: string;
+  /** Operator-assigned key alias, key mask, or the client program for keyless traffic. */
+  name: string;
+  /** The newest attempt from this caller, for the icon and identity the map prints. */
+  sample: UsageEvent;
+  /** Logical requests that came from this caller in the window. */
+  requests: number;
+  failures: number;
+  lastAtMs: number;
+  latencyMs: number;
 }
 
 export interface RoutingModelRow {
@@ -152,19 +202,36 @@ export interface RoutingTarget {
   cooldown?: UsageRoutingCooldown;
 }
 
+export interface ClientLink {
+  clientId: string;
+  modelId: string;
+}
+
+export interface RoutingLink {
+  modelId: string;
+  targetId: string;
+}
+
 export interface RoutingModel {
+  clients: RoutingClientRow[];
+  /** The client-to-model pairs drawn from the window's routes. */
+  clientLinks: ClientLink[];
   models: RoutingModelRow[];
   targets: RoutingTarget[];
+  /** The model-to-credential pairs drawn from the window's routes. */
+  links: RoutingLink[];
   routes: RoutingRoute[];
   /** Attempts in the window: every credential CPA tried, rerouted ones included. */
   attempts: number;
-  /** Models and credentials past the drawn limit, folded into one count each. */
+  /** Rows past the drawn limit, folded into one count each. */
+  hiddenClients: number;
   hiddenModels: number;
   hiddenTargets: number;
 }
 
-export const MAX_DRAWN_MODELS = 4;
-export const MAX_DRAWN_TARGETS = 4;
+export const MAX_DRAWN_CLIENTS = 10;
+export const MAX_DRAWN_MODELS = 10;
+export const MAX_DRAWN_TARGETS = 10;
 
 /**
  * Builds what the panel draws from the window's attempts.
@@ -181,6 +248,26 @@ export function buildRoutingModel(
   nowMs: number,
 ): RoutingModel {
   const routes = groupRoutes(records);
+  const clients = new Map<string, Omit<RoutingClientRow, 'name'> & { latencyTotal: number }>();
+  for (const route of routes) {
+    const last = route.attempts[route.attempts.length - 1].event;
+    const finished = finishedAt(last);
+    const row = clients.get(route.clientId);
+    if (!row) {
+      clients.set(route.clientId, {
+        id: route.clientId, sample: last, requests: 1, failures: route.isFailed ? 1 : 0,
+        lastAtMs: finished, latencyMs: last.latency_ms, latencyTotal: last.latency_ms,
+      });
+    } else {
+      row.requests += 1;
+      row.failures += route.isFailed ? 1 : 0;
+      row.lastAtMs = Math.max(row.lastAtMs, finished);
+      row.latencyTotal += last.latency_ms;
+      row.latencyMs = Math.round(row.latencyTotal / row.requests);
+      if (last.id > row.sample.id) row.sample = last;
+    }
+  }
+
   const models = new Map<string, RoutingModelRow & { latencyTotal: number }>();
   for (const route of routes) {
     const last = route.attempts[route.attempts.length - 1].event;
@@ -227,6 +314,7 @@ export function buildRoutingModel(
 
   const byVolume = <T extends { lastAtMs: number }>(count: (value: T) => number) => (left: T, right: T) =>
     count(right) - count(left) || right.lastAtMs - left.lastAtMs;
+  const drawnClients = [...clients.values()].sort(byVolume((row) => row.requests)).slice(0, MAX_DRAWN_CLIENTS);
   const drawnModels = [...models.values()].sort(byVolume((row) => row.requests)).slice(0, MAX_DRAWN_MODELS);
   const allTargets = [...targets.values()].sort(byVolume((target) => target.attempts));
   const drawnTargets = [
@@ -234,7 +322,27 @@ export function buildRoutingModel(
     ...allTargets.filter((target) => !resting.has(target.id)),
   ].slice(0, MAX_DRAWN_TARGETS);
 
+  const drawnClientIds = new Set(drawnClients.map((row) => row.id));
+  const drawnModelIds = new Set(drawnModels.map((row) => row.id));
+  const drawnTargetIds = new Set(drawnTargets.map((target) => target.id));
+  const clientLinks = new Map<string, ClientLink>();
+  for (const route of routes) {
+    if (!drawnClientIds.has(route.clientId) || !drawnModelIds.has(route.modelId)) continue;
+    clientLinks.set(`${route.clientId}\u0000${route.modelId}`, { clientId: route.clientId, modelId: route.modelId });
+  }
+  const links = new Map<string, RoutingLink>();
+  for (const route of routes) {
+    if (!drawnModelIds.has(route.modelId)) continue;
+    for (const attempt of route.attempts) {
+      if (!drawnTargetIds.has(attempt.targetId)) continue;
+      links.set(`${route.modelId}\u0000${attempt.targetId}`, { modelId: route.modelId, targetId: attempt.targetId });
+    }
+  }
+
   return {
+    clients: drawnClients
+      .map(({ latencyTotal: _latencyTotal, ...row }) => ({ ...row, name: clientNameOf(row.sample) }))
+      .sort((left, right) => left.name.localeCompare(right.name)),
     models: drawnModels
       .sort((left, right) => left.name.localeCompare(right.name))
       .map(({ latencyTotal: _latencyTotal, ...row }) => row),
@@ -244,8 +352,11 @@ export function buildRoutingModel(
         ...target,
         cooldown: resting.get(target.id),
       })),
+    clientLinks: [...clientLinks.values()],
+    links: [...links.values()],
     routes,
     attempts: records.length,
+    hiddenClients: clients.size - drawnClients.length,
     hiddenModels: models.size - drawnModels.length,
     hiddenTargets: targets.size - drawnTargets.length,
   };

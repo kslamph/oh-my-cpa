@@ -17,6 +17,7 @@ import { I18nProvider } from '../../src/i18n/index.tsx';
 import { DEFAULT_DASHBOARD_LAYOUT } from '../../src/types/dashboardLayout.ts';
 
 import {
+  MAX_DRAWN_CLIENTS,
   MAX_DRAWN_MODELS,
   MAX_DRAWN_TARGETS,
   arrivedRoutes,
@@ -84,7 +85,7 @@ test('attempts sharing a request id are one request, in the order CPA made them'
   assert.equal(single.isRerouted, false);
 });
 
-test('the left column is the model a caller named, and the right the credential that answered', () => {
+test('the map runs from the calling client and key through the model to the answering credential', () => {
   const model = buildRoutingModel([
     event(4, { model: 'claude-sonnet-5', provider: 'claude', auth_index: 'auth-c' }),
     event(3, { model_alias: 'fast', model: 'gpt-5-mini' }),
@@ -99,6 +100,39 @@ test('the left column is the model a caller named, and the right the credential 
   assert.deepEqual(gpt.flatMap((route) => route.attempts.map((attempt) => attempt.targetId)), ['auth:auth-1', 'provider:openai-compat']);
 });
 
+test('one key used by two clients is two callers, and keyless traffic groups by client program', () => {
+  const model = buildRoutingModel([
+    event(3, { api_group_label: 'api_key', api_group_key: 'fp-alpha', api_key_alias: 'Alpha key', client_agent: 'claude-code' }),
+    event(2, { api_group_label: 'api_key', api_group_key: 'fp-alpha', api_key_alias: 'Alpha key', api_key_mask: 'sk-••••1234', client_agent: 'pi' }),
+    event(1, { api_group_label: 'provider', api_group_key: 'openai', client_agent: 'codex-cli', source: 'codex' }),
+  ], [], NOW);
+  const callers = [
+    'key:fp-alpha:client:claude-code',
+    'key:fp-alpha:client:pi',
+    'client:codex-cli',
+  ];
+  assert.deepEqual(model.clients.map((client) => client.name), ['Alpha key', 'Alpha key', 'Codex']);
+  assert.deepEqual(model.clients.map((client) => client.requests), [1, 1, 1]);
+  assert.deepEqual(model.routes.map((route) => route.clientId), callers);
+  assert.deepEqual(model.clientLinks.map((link) => link.clientId), callers);
+  assert.deepEqual(model.links.filter((link) => link.modelId === 'model:gpt-5').map((link) => link.targetId), ['auth:auth-1']);
+});
+
+test('client rows use the same name order and volume limit as models', () => {
+  const records: UsageEvent[] = [];
+  let id = 0;
+  for (let index = 0; index <= MAX_DRAWN_CLIENTS; index++) {
+    for (let call = 0; call <= index; call++) {
+      records.push(event(++id, { api_group_label: 'api_key', api_group_key: `fp-${index}`, api_key_mask: `sk-••••${index}` }));
+    }
+  }
+  const model = buildRoutingModel(records, [], NOW);
+  assert.equal(model.clients.length, 10);
+  assert.equal(model.hiddenClients, 1);
+  assert.ok(!model.clients.some((client) => client.name === 'sk-••••0'));
+  assert.deepEqual(model.clients.map((client) => client.name), [...model.clients.map((client) => client.name)].sort());
+});
+
 test('rows keep their order by name while volume decides only which are drawn', () => {
   const records: UsageEvent[] = [];
   let id = 0;
@@ -107,7 +141,7 @@ test('rows keep their order by name while volume decides only which are drawn', 
     for (let call = 0; call <= index; call++) records.push(event(++id, { model: `model-${index}` }));
   }
   const model = buildRoutingModel(records, [], NOW);
-  assert.equal(model.models.length, MAX_DRAWN_MODELS);
+  assert.equal(model.models.length, 10);
   assert.equal(model.hiddenModels, 1);
   assert.ok(!model.models.some((row) => row.name === 'model-0'));
   assert.deepEqual(model.models.map((row) => row.name), [...model.models.map((row) => row.name)].sort());
@@ -120,7 +154,10 @@ test('a resting credential is always drawn, and its cooldown ends on the clock',
   }
   records.push(event(100, { auth_index: 'resting', failed: true, fail_status_code: 429 }));
   const cooldown = { auth_index: 'resting', provider: 'codex', status_code: 429, quota_exceeded: false, until_at_ms: NOW + 5_000 };
-  const resting = buildRoutingModel(records, [cooldown], NOW).targets.find((target) => target.id === 'auth:resting');
+  const model = buildRoutingModel(records, [cooldown], NOW);
+  assert.equal(model.targets.length, 10);
+  assert.equal(model.hiddenTargets, 2);
+  const resting = model.targets.find((target) => target.id === 'auth:resting');
   assert.equal(resting?.cooldown?.until_at_ms, NOW + 5_000);
   const later = buildRoutingModel(records, [cooldown], NOW + 6_000);
   assert.equal(later.targets.find((target) => target.id === 'auth:resting')?.cooldown, undefined);

@@ -3,7 +3,7 @@ import clsx from 'clsx';
 import { BrandArtwork } from './BrandArtwork';
 import { LobeIcon } from '../LobeIcon';
 import { isMotionReduced } from '../../utils/motionPreference';
-import { GATEWAY_NODE, createPacketPlayer, edgeKey, laneKey, type PacketRoute } from '../dashboard/routing/routingPackets';
+import { clientLinkKey, createPacketPlayer, edgeKey, type PacketRoute } from '../dashboard/routing/routingPackets';
 import routeStyles from '../dashboard/routing/RoutingPanel.module.css';
 import styles from './SignInStage.module.css';
 
@@ -51,14 +51,16 @@ const outboundPath = (y: number) => curve(GATEWAY.x + GATEWAY.half, GATEWAY.y, P
 
 const answered = (targetId: string, latencyMs: number) => ({ targetId, event: { latency_ms: latencyMs, failed: false } });
 
+const GATEWAY_NODE = 'gateway';
+
 // The scripted traffic, replayed in turn: every request is answered, so the only red on the page
 // stays the sign-in's own.
 const ROUTES: PacketRoute[] = [
-  { modelId: 'ClaudeCode', attempts: [answered('Claude', 4200)] },
-  { modelId: 'Codex', attempts: [answered('Gemini', 2600)] },
-  { modelId: 'Antigravity', attempts: [answered('OpenAI', 3400)] },
-  { modelId: 'ClaudeCode', attempts: [answered('DeepSeek', 1800)] },
-  { modelId: 'Codex', attempts: [answered('Claude', 5200)] },
+  { clientId: 'ClaudeCode', modelId: GATEWAY_NODE, attempts: [answered('Claude', 4200)] },
+  { clientId: 'Codex', modelId: GATEWAY_NODE, attempts: [answered('Gemini', 2600)] },
+  { clientId: 'Antigravity', modelId: GATEWAY_NODE, attempts: [answered('OpenAI', 3400)] },
+  { clientId: 'ClaudeCode', modelId: GATEWAY_NODE, attempts: [answered('DeepSeek', 1800)] },
+  { clientId: 'Codex', modelId: GATEWAY_NODE, attempts: [answered('Claude', 5200)] },
 ];
 const ROUTE_INTERVAL_MS = 1100;
 
@@ -97,7 +99,6 @@ export const SignInStage: React.FC<{ state: SignInStageState; failures: number }
   const stageRef = React.useRef<HTMLElement>(null);
   const frameRef = React.useRef<number>(0);
   const layerRef = React.useRef<SVGGElement>(null);
-  const hubRef = React.useRef<HTMLDivElement>(null);
   const paths = useElements<SVGPathElement>();
   const washes = useElements<HTMLElement>();
   const halos = useElements<HTMLElement>();
@@ -108,12 +109,10 @@ export const SignInStage: React.FC<{ state: SignInStageState; failures: number }
       path: paths.get,
       wash: washes.get,
       halo: halos.get,
-      gateway: () => hubRef.current,
       classNames: {
         packet: routeStyles['packet'],
         packetHead: routeStyles['packet-head'],
         packetTail: routeStyles['packet-tail'],
-        gatewayBusy: routeStyles['hub-busy'],
         washRequest: routeStyles['wash-request'],
         washSuccess: routeStyles['wash-success'],
         washFailure: routeStyles['wash-failure'],
@@ -164,13 +163,13 @@ export const SignInStage: React.FC<{ state: SignInStageState; failures: number }
       <div className={`${styles['aurora']} ${styles['aurora-b']}`} />
 
       <div className={styles['content']}>
-        <div className={clsx(routeStyles['wire'], styles['scene'])} style={{ aspectRatio: `${VIEW.width} / ${VIEW.height}` }}>
+        <div className={styles['scene']} style={{ aspectRatio: `${VIEW.width} / ${VIEW.height}` }}>
           <svg className={styles['wires']} viewBox={`0 0 ${VIEW.width} ${VIEW.height}`} preserveAspectRatio="xMidYMid meet">
             {CLIENTS.map((client) => (
-              <path key={client.iconId} ref={paths.ref(laneKey(client.iconId))} className={routeStyles['edge']} d={inboundPath(client.y)} />
+              <path key={client.iconId} ref={paths.ref(clientLinkKey(client.iconId, GATEWAY_NODE))} className={routeStyles['edge']} d={inboundPath(client.y)} />
             ))}
             {PROVIDERS.map((provider) => (
-              <path key={provider.iconId} ref={paths.ref(edgeKey(provider.iconId))} className={routeStyles['edge']} d={outboundPath(provider.y)} />
+              <path key={provider.iconId} ref={paths.ref(edgeKey(GATEWAY_NODE, provider.iconId))} className={routeStyles['edge']} d={outboundPath(provider.y)} />
             ))}
             <g ref={layerRef} />
           </svg>
@@ -189,15 +188,15 @@ export const SignInStage: React.FC<{ state: SignInStageState; failures: number }
           ))}
 
           <span className={clsx(styles['anchor'], styles['hub-anchor'])} style={gatewayPosition}>
-            <div ref={hubRef} className={routeStyles['hub']}>
-              <svg className={clsx(routeStyles['orbits'], styles['orbits'])} viewBox="0 0 184 184">
-                <circle className={routeStyles['orbit-outer']} cx={92} cy={92} r={91} />
-                <circle className={routeStyles['orbit-inner']} cx={92} cy={92} r={66} />
+            <div className={styles['hub']}>
+              <svg className={styles['orbits']} viewBox="0 0 184 184">
+                <circle className={styles['orbit-outer']} cx={92} cy={92} r={91} />
+                <circle className={styles['orbit-inner']} cx={92} cy={92} r={66} />
               </svg>
-              <span className={clsx(routeStyles['hub-glow'], styles['hub-glow'])} />
+              <span className={styles['hub-glow']} />
               {/* A refused key flashes the gateway once; the key restarts the flash per attempt. */}
               {state === 'failed' && <span key={failures} className={styles['hub-alarm']} />}
-              <span className={clsx(routeStyles['tile'], routeStyles['gateway'])}>
+              <span className={clsx(routeStyles['tile'], styles['gateway'])}>
                 <TileLight id={GATEWAY_NODE} washes={washes} halos={halos} />
                 <BrandArtwork shape="mark" height={30} />
               </span>
