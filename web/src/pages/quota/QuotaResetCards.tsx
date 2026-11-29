@@ -5,7 +5,7 @@ import { useT } from '../../i18n';
 import { ThunderboltOutlined } from '../../components/icons';
 import { MetaLine } from '../../components/common/MetaLine';
 import { Notice } from '../../components/feedback';
-import type { ClaudeResetGrant, CodexResetCreditsInfo } from '../../types/quota';
+import type { ClaudeResetGrant, CodexResetCreditsInfo, PluginResetCardKind, PluginResetCards } from '../../types/quota';
 import {
   formatCodexResetCreditExpiry,
   formatResetReadError,
@@ -17,9 +17,16 @@ import {
 import { RedeemResetCreditDialog } from './RedeemResetCreditDialog';
 import styles from './QuotaWindowCards.module.css';
 
+const PLUGIN_CARD_KINDS: readonly { kind: PluginResetCardKind; labelKey: 'quota.reset_cards_five_hour' | 'quota.reset_cards_week' }[] = [
+  { kind: 'week', labelKey: 'quota.reset_cards_week' },
+  { kind: 'five_hour', labelKey: 'quota.reset_cards_five_hour' },
+];
+
 export interface QuotaResetCardsProps {
   credits?: CodexResetCreditsInfo;
   grants?: ClaudeResetGrant[];
+  /** Reset cards a quota plugin lists (display-only: spending one is the plugin's own action). */
+  pluginCards?: PluginResetCards;
   grantsError?: string;
   /** The credential the credits belong to, as the redemption dialog names it. */
   credentialLabel: string;
@@ -36,7 +43,7 @@ export interface QuotaResetCardsProps {
  * which one to spend waits for Reset quota, which opens the shared redemption dialog. Claude
  * grants remain read-only cards in the same grid rhythm.
  */
-export function QuotaResetCards({ credits, grants = [], grantsError, credentialLabel, nowMS, isDemo, isRedeeming = false, onRedeem }: QuotaResetCardsProps) {
+export function QuotaResetCards({ credits, grants = [], pluginCards, grantsError, credentialLabel, nowMS, isDemo, isRedeeming = false, onRedeem }: QuotaResetCardsProps) {
   const t = useT();
   const creditsHeadingId = React.useId();
   const [isDialogOpen, setIsDialogOpen] = React.useState(false);
@@ -44,10 +51,15 @@ export function QuotaResetCards({ credits, grants = [], grantsError, credentialL
   const hasCredits = (credits?.available_count ?? 0) > 0;
   const creditsErrorText = formatResetReadError(credits?.error, t);
   const grantsErrorText = formatResetReadError(grantsError, t);
+  const pluginGroups = PLUGIN_CARD_KINDS.map((kind) => {
+    const cards = (pluginCards?.cards ?? []).filter((card) => card.kind === kind.kind);
+    // The plugin's own count wins when it reported one; otherwise the list is the count.
+    const reported = kind.kind === 'week' ? pluginCards?.week_count : pluginCards?.five_hour_count;
+    return { ...kind, cards, count: reported ?? cards.length };
+  }).filter((group) => group.count > 0);
   const showCodexSection = hasCredits || Boolean(creditsErrorText);
   const showClaudeSection = liveGrants.length > 0 || Boolean(grantsErrorText);
-  if (!showCodexSection && !showClaudeSection) return null;
-
+  if (!showCodexSection && !showClaudeSection && pluginGroups.length === 0) return null;
   const creditRows = hasCredits && credits ? orderCodexResetCredits(credits.credits) : [];
   const { eligibleCount } = resolveSelectedCodexResetCredit(creditRows, null, nowMS);
   const hasApplicableNote = Boolean(
@@ -130,6 +142,44 @@ export function QuotaResetCards({ credits, grants = [], grantsError, credentialL
           )}
         </section>
       )}
+      {/* A plugin's reset cards: one group per kind with the count the plugin reported and each
+          card's expiry, so the soonest to lapse is the one to plan around. */}
+      {pluginGroups.map((group) => (
+        <section className={styles.group} key={group.kind} data-quota-reset={`plugin-${group.kind}`} aria-label={t(group.labelKey)}>
+          <div className={styles['reset-bar']}>
+            <div className={styles['reset-bar-info']}>
+              <span className={styles['group-name']}>{t(group.labelKey)}</span>
+              <MetaLine className={styles['reset-bar-meta']}>
+                <span>
+                  {t('quota.reset_available')} <b>{group.count}</b>
+                </span>
+              </MetaLine>
+            </div>
+          </div>
+          {group.cards.length > 0 && (
+            <div className={styles.grid} data-quota-reset-list={`plugin-${group.kind}`}>
+              {group.cards.map((card, index) => {
+                const expiry = formatCodexResetCreditExpiry({ id: card.id, status: '', expires_at_ms: card.expires_at_ms }, nowMS, t);
+                return (
+                  <div
+                    className={clsx(styles.card, styles['credit-card'])}
+                    key={`${card.id}-${index}`}
+                    data-quota-reset-credit={card.id}
+                  >
+                    <span className={styles.head}>
+                      <span className={styles['credit-label']}>{t('quota.reset_card_item', { n: index + 1 })}</span>
+                      <span className={styles['credit-primary']} data-expired={expiry.isExpired ? 'true' : undefined}>
+                        {expiry.primary}
+                      </span>
+                    </span>
+                    {expiry.dateText && <span className={styles['credit-date']}>{expiry.dateText}</span>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ))}
       {showClaudeSection && (
         <section className={styles.group} data-quota-reset="grants" aria-label={t('quota.resets_title')}>
           <div className={styles['group-name']}>{t('quota.resets_title')}</div>

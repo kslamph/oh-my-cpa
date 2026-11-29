@@ -372,6 +372,7 @@ export const CredentialQuotaBody: React.FC<CredentialQuotaBodyProps> = ({
         key={item.auth_index}
         credits={item.reset_credits}
         grants={item.reset_grants}
+        pluginCards={item.plan?.reset_cards}
         grantsError={item.reset_grants_error}
         credentialLabel={credentialLabel}
         nowMS={nowMS}
