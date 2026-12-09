@@ -6,7 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
+
+// legacyMigration072PreStep is the statement FORK-PATCHES.md tells the operator to run once before
+// the first start of a build with migration 082. It must match the documented text.
+const legacyMigration072PreStep = `DELETE FROM schema_migrations WHERE version = 72 AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_ranking_config')`
 
 var clientAbortFactTables = []string{usageFactsFineTable, usageFactsDailyTable, usageFactsLocalTable}
 
@@ -85,6 +90,13 @@ func openForkProductionState(t *testing.T, name string) *DB {
 		bucket+1000, bucket+2000); err != nil {
 		t.Fatal(err)
 	}
+	// Production has folded both events: the facts checkpoint covers them, so upstream 075's
+	// peak_tps backfill does not return early.
+	if _, err := db.SQL.ExecContext(ctx, `INSERT INTO usage_aggregation_checkpoints (name, last_usage_event_id, stats_updated_at_ms, created_at_ms, updated_at_ms)
+		VALUES (?, (SELECT MAX(id) FROM usage_events), 0, 0, 0)
+		ON CONFLICT(name) DO UPDATE SET last_usage_event_id = excluded.last_usage_event_id`, CheckpointFacts); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range []string{usageFactsFineTable, usageFactsDailyTable} {
 		if _, err := db.SQL.ExecContext(ctx, `
 			INSERT INTO `+table+` (instance_id, bucket_start_ms, api_group_key, model, model_alias, auth_index, provider, auth_type,
@@ -123,8 +135,12 @@ func TestMigration082AddsClientAbortsOnFreshDatabase(t *testing.T) {
 func TestMigration082KeepsClientAbortsOnProductionStateAfterPreStep(t *testing.T) {
 	ctx := context.Background()
 	db := openForkProductionState(t, "mig082_prod_prestep")
-	if _, err := db.SQL.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 72`); err != nil {
+	res, err := db.SQL.ExecContext(ctx, legacyMigration072PreStep)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("pre-step deleted %d rows on the production state, want 1", n)
 	}
 	db.migrateUntil = 0
 	if err := db.Migrate(ctx); err != nil {
@@ -133,18 +149,69 @@ func TestMigration082KeepsClientAbortsOnProductionStateAfterPreStep(t *testing.T
 	if got := maxMigrationVersion(t, db); got != 82 {
 		t.Fatalf("max migration version = %d, want 82", got)
 	}
-	for _, table := range clientAbortFactTables {
-		if !columnPresent(t, db, table, "client_aborts") || !columnPresent(t, db, table, "peak_tps_milli") {
-			t.Fatalf("%s lacks client_aborts or peak_tps_milli", table)
+	// 075 saw a covered, eligible event, so it backfilled the peak and cleared the local grain.
+	var peak int64
+	if err := db.SQL.QueryRow(`SELECT COALESCE(MAX(peak_tps_milli), 0) FROM ` + usageFactsFineTable).Scan(&peak); err != nil || peak <= 0 {
+		t.Fatalf("075 did not backfill peak_tps_milli (%d, %v); the fixture no longer exercises it", peak, err)
+	}
+	for _, table := range []string{usageFactsFineTable, usageFactsDailyTable} {
+		if !columnPresent(t, db, table, "client_aborts") {
+			t.Fatalf("%s lacks client_aborts", table)
 		}
 		var aborts int64
 		if err := db.SQL.QueryRow(`SELECT client_aborts FROM ` + table).Scan(&aborts); err != nil || aborts != 1 {
 			t.Fatalf("%s client_aborts = %d err=%v, want preserved 1", table, aborts, err)
 		}
 	}
+	// 075 clears the derived local grain (clearLocalUsageFacts); it is rebuilt from the 15m grain.
+	var localRows int
+	if err := db.SQL.QueryRow(`SELECT COUNT(1) FROM ` + usageFactsLocalTable).Scan(&localRows); err != nil || localRows != 0 {
+		t.Fatalf("local grain rows after 075 = %d err=%v, want 0 (cleared)", localRows, err)
+	}
+	if !columnPresent(t, db, usageFactsLocalTable, "client_aborts") {
+		t.Fatalf("%s lacks client_aborts", usageFactsLocalTable)
+	}
+	repo := New(db)
+	repo.Timezone().Apply(time.UTC)
+	if rebuilt, err := repo.EnsureLocalUsageFacts(ctx); err != nil || !rebuilt {
+		t.Fatalf("local grain rebuild = %v err=%v", rebuilt, err)
+	}
+	var aborts int64
+	if err := db.SQL.QueryRow(`SELECT client_aborts FROM ` + usageFactsLocalTable).Scan(&aborts); err != nil || aborts != 1 {
+		t.Fatalf("rebuilt local grain client_aborts = %d err=%v, want 1", aborts, err)
+	}
 	var applied int
 	if err := db.SQL.QueryRow(`SELECT COUNT(1) FROM schema_migrations WHERE version BETWEEN 72 AND 82`).Scan(&applied); err != nil || applied != 11 {
 		t.Fatalf("applied 72..82 = %d err=%v, want 11", applied, err)
+	}
+}
+
+func TestMigration082PreStepIsIdempotentAfterUpgrade(t *testing.T) {
+	ctx := context.Background()
+	db := openForkProductionState(t, "mig082_prestep_twice")
+	if _, err := db.SQL.ExecContext(ctx, legacyMigration072PreStep); err != nil {
+		t.Fatal(err)
+	}
+	db.migrateUntil = 0
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("first Migrate failed: %v", err)
+	}
+	res, err := db.SQL.ExecContext(ctx, legacyMigration072PreStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 0 {
+		t.Fatalf("pre-step after the upgrade deleted %d rows, want 0", n)
+	}
+	var n int
+	if err := db.SQL.QueryRow(`SELECT COUNT(1) FROM schema_migrations WHERE version = 72`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("version 72 rows = %d err=%v, want upstream's record kept", n, err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate after a repeated pre-step failed: %v", err)
+	}
+	if got := maxMigrationVersion(t, db); got != 82 {
+		t.Fatalf("max migration version = %d, want 82", got)
 	}
 }
 
