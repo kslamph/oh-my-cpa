@@ -14,6 +14,7 @@ import { DesktopOutlined } from '../../../../shared/components/icons';
 import { clientDisplayName } from '../../../../shared/types/clientAgents';
 import {
   callModelOf,
+  callerKeyNameOf,
   clientKeyOf,
   edgeIdOf,
   type PresencePhase,
@@ -445,9 +446,10 @@ interface NodeFace {
 function nodeFace(node: RoutingNode, sources: IdentitySources, t: ReturnType<typeof useT>): NodeFace {
   if (node.stage === 'client') {
     const id = clientKeyOf(node.sample);
+    const keyName = callerKeyNameOf(node.sample);
     return {
-      name: clientDisplayName(id, t),
-      meta: '',
+      name: keyName || clientDisplayName(id, t),
+      meta: keyName ? clientDisplayName(id, t) : '',
       mark: <ClientMark id={id === 'unknown' ? undefined : id} category={node.sample.client_agent_category} fallback={<DesktopOutlined />} />,
     };
   }
