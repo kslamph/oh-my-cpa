@@ -100,6 +100,12 @@ against sum.golang.org. Drop when upstream OMC's own go.sum moves past v0.3.21.
 - `internal/repository/usage_facts.go` counts `failed = 1 AND fail_status_code = 499` into `client_aborts`; `QueryUsageProviderBuckets` exposes it on `UsageProviderBucketRow`; `foldProviderTraffic` (`internal/api/management_dashboard_providers.go`) subtracts `ClientAborts` from both `total` and `failure` so `GET /api/v1/management/dashboard/providers` (both the Dashboard Providers panel and Providers page `TrafficCell`) ignores client-initiated aborts without affecting Usage Events, Trends, or Dashboard KPI totals.
 - Tests: `TestUsageFactsTrackClientAborts` (`internal/repository/usage_facts_test.go`), `TestMigration082*` (`internal/repository/migration_usage_facts_client_aborts_test.go`: fresh database, production state with and without the pre-step), `TestFoldProviderTrafficExcludesClientAborts` and `TestDashboardProvidersExcludesClientAbortsHTTP` (`internal/api/management_dashboard_providers_test.go`).
 
+## O9 - routing map caller key identity (`local-only`)
+- The live routing map's client column identifies a caller as client key + client program and labels it with the key alias (else the masked key), with the program on the second line. Traffic without a caller key keeps upstream's program-only node. The key fingerprint (`api_group_key`) is identity only and is never rendered. No backend change: `GET /v1/usage/routing` already carries the alias, mask and fingerprint.
+- Files: `apps/web/src/shared/types/usageRouting.ts` (new `callerIdOf` / `callerKeyNameOf`; `groupRoutes` uses `callerIdOf`; `nameOf` client branch sorts by key name, then program) and `apps/web/src/features/dashboard/components/routing/RoutingMap.tsx` (`nodeFace` client branch). `clientIdOf`, `clientKeyOf` and `UNKNOWN_CLIENT` are unchanged; the node id still starts with `client:`. Tests: `apps/web/tests/logic/usage-routing.test.ts`.
+- Drop when: upstream's routing map identifies callers by client key.
+- Re-check on sync: `groupRoutes` and the `nodeFace` client branch.
+
 ## Retired
 - O7 layered live routing graph (retired at the v0.4.26 sync): upstream PR `WizisCool/oh-my-cpa#814`
   (`4897c40d`) ships its own live routing graph in the Dashboard (`apps/web/src/features/dashboard/components/routing/`).
@@ -153,5 +159,5 @@ The first deploy of a build that contains migration 082 (v0.4.26 and later) need
 - Merged upstream `v0.4.26` (`1a53ab49`) into the v0.4.18 production base `2ed71486`. Upstream moved `web/` to `apps/web/` (`features/` and `shared/`) and `deploy/` into `deploy/compose` and `deploy/native`; nothing remains under top-level `web/`.
 - Conflicts: O7 dropped (took upstream's `RoutingPanel`, `routingPackets` and the five `usageEvents.ts`; accepted deletion of the fork's `web/` routing files; `SignInStage` taken from upstream, with the fork's now-unused `auth.stage.*` catalog keys removed); `ApiKeysPage.tsx` and `QuotaResetCards.tsx` keep the fork hunks on upstream's new code; `plugin.go` imports both `slices` and `sort`; `usage_facts.go` keeps both `peak_tps_milli` and `client_aborts`; `migration_test.go` takes upstream's pre-070 seeding; `docs/openapi/swagger.json` regenerated.
 - O8 migration renumbered 072 -> 082 (see O8; the production pre-step is mandatory).
-- Re-check when dropping: O1, O2, O3, O4, O5 and O8 are still absent upstream; the enterprise-certificate-proxy v0.3.22 pin is still needed (upstream still has v0.3.21).
+- Re-check when dropping: O1, O2, O3, O4, O5, O8 and O9 are still absent upstream; the enterprise-certificate-proxy v0.3.22 pin is still needed (upstream still has v0.3.21).
 - The deploy branch `feat/api-key-model-access` still lags at v0.4.16 (`9ce31fff`) and was not moved.
