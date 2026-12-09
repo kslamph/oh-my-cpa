@@ -548,6 +548,12 @@ test('the caller key fingerprint is never a name', () => {
   assert.ok(!source.includes('api_group_key'));
 });
 
+test('a caller card heads with the client program and puts its key and traffic under it', () => {
+  const source = fs.readFileSync(new URL('../../src/features/dashboard/components/routing/RoutingMap.tsx', import.meta.url), 'utf8');
+  assert.match(source, /name: clientDisplayName\(id, t\),\s*\n\s*meta: callerKeyNameOf\(node\.sample\),\s*\n\s*showRate: true,/);
+  assert.match(source, /const showsRate = face\.showRate \|\| !face\.meta;/);
+});
+
 test('two caller keys sharing an alias and a program keep one order whatever the volume', () => {
   const shared = { api_key_alias: 'team', model: 'alpha', auth_index: 'auth-a' };
   const records = [keyed(1, 'fp-bbb222', 'codex-cli', shared), keyed(2, 'fp-aaa111', 'codex-cli', shared)];

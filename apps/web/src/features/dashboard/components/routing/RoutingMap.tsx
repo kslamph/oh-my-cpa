@@ -438,28 +438,32 @@ function Lane({ phase, pathRef }: { phase: PresencePhase; pathRef: (element: SVG
 
 interface NodeFace {
   name: string;
-  /** The second line: a credential's key or account, a model's served name when an alias was called. */
+  /** The second line: a client's caller key, a credential's key or account, a model's served name when an alias was called. */
   meta: string;
+  /** Whether the traffic this minute shares that line, after the meta text, instead of standing in for it. */
+  showRate: boolean;
   mark: React.ReactNode;
 }
 
 function nodeFace(node: RoutingNode, sources: IdentitySources, t: ReturnType<typeof useT>): NodeFace {
   if (node.stage === 'client') {
     const id = clientKeyOf(node.sample);
-    const keyName = callerKeyNameOf(node.sample);
     return {
-      name: keyName || clientDisplayName(id, t),
-      meta: keyName ? clientDisplayName(id, t) : '',
+      // The program heads the card; its caller key, when it has one, is the quiet line under it,
+      // with the traffic this minute after the key.
+      name: clientDisplayName(id, t),
+      meta: callerKeyNameOf(node.sample),
+      showRate: true,
       mark: <ClientMark id={id === 'unknown' ? undefined : id} category={node.sample.client_agent_category} fallback={<DesktopOutlined />} />,
     };
   }
   if (node.stage === 'model') {
     const name = callModelOf(node.sample);
     const served = node.sample.model?.trim();
-    return { name, meta: served && served !== name ? served : '', mark: <ModelMark model={name} fallbackModel={served} size={20} /> };
+    return { name, meta: served && served !== name ? served : '', showRate: false, mark: <ModelMark model={name} fallbackModel={served} size={20} /> };
   }
   const identity = targetIdentity(node.sample, sources);
-  return { name: identity.title, meta: identity.credential, mark: <ProviderBrandIcon mark={identity} size={20} /> };
+  return { name: identity.title, meta: identity.credential, showRate: false, mark: <ProviderBrandIcon mark={identity} size={20} /> };
 }
 
 interface NodeProps {
@@ -476,8 +480,8 @@ interface NodeProps {
 }
 
 /**
- * A card: the mark, the name, and one quiet line - a client's and a model's traffic this minute, a
- * credential's account or key.
+ * A card: the mark, the name, and one quiet line - a client's traffic this minute, after its caller
+ * key when it has one, a model's served name, a credential's account or key.
  *
  * A card says only what is its own. Only a credential carries a verdict, because only a credential
  * refuses: a refusal or a rest is stated where it happened, never repeated on the client and model
@@ -495,6 +499,8 @@ const Node = React.memo(function Node({ node, phase, isCompact, nowMs, skewMs, s
   }, [tileRef]);
   const face = nodeFace(node, sources, t);
   const rate = t('routing.rate', { count: node.count.toLocaleString() });
+  // The traffic stands in for an empty meta; a client that has a caller key shows both, key first.
+  const showsRate = face.showRate || !face.meta;
   const isResting = node.stage === 'target' && Boolean(node.cooldown && node.cooldown.until_at_ms > nowMs);
   const isRefusing = node.stage === 'target' && node.failures > 0 && !isResting;
   // A compact card shows its mark alone, so everything the wide card says is one focus or tap away,
@@ -503,7 +509,8 @@ const Node = React.memo(function Node({ node, phase, isCompact, nowMs, skewMs, s
     ? tipCard({
       heading: face.name,
       rows: [
-        { value: face.meta || rate },
+        ...(face.meta ? [{ value: face.meta }] : []),
+        ...(showsRate ? [{ value: rate, isFigure: true }] : []),
         ...(isResting && node.cooldown ? [{ value: cooldownUntilText(t, node.cooldown, skewMs, timeZone), tone: 'warn' as const }] : []),
         ...(isRefusing ? [{ value: t('routing.failed_count', { count: node.failures }), tone: 'danger' as const }] : []),
       ],
@@ -531,7 +538,9 @@ const Node = React.memo(function Node({ node, phase, isCompact, nowMs, skewMs, s
         {/* A phone hides the text from sight only (.plane-compact .row-text), so a screen reader still
             hears a credential's state and countdown. */}
         <span className={styles['row-meta']}>
-          <span data-tip={face.meta || undefined} data-tip-overflow="">{face.meta || rate}</span>
+          {face.meta && <span data-tip={face.meta} data-tip-overflow="">{face.meta}</span>}
+          {/* The key gives way first, so the traffic this minute always reads whole. */}
+          {showsRate && <span>{rate}</span>}
           {isResting && node.cooldown && <CooldownLabel cooldown={node.cooldown} nowMs={nowMs} skewMs={skewMs} size="small" />}
           {isRefusing && <span className={styles['row-failures']}>{t('routing.failed_count', { count: node.failures })}</span>}
         </span>
