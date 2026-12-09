@@ -21,6 +21,7 @@ import (
 )
 
 func TestManagementQuotaEndpoints(t *testing.T) {
+	t.Parallel()
 	const managementKey = "management-secret"
 
 	// Derive credit expiries from a single test-start instant so credit-1 stays
@@ -423,6 +424,7 @@ func TestManagementQuotaEndpoints(t *testing.T) {
 }
 
 func TestQuotaSnapshotRoundTripsResetGrants(t *testing.T) {
+	t.Parallel()
 	handler := capacityTestHandler(t)
 	ctx := context.Background()
 	nowMS := time.Now().UnixMilli()
@@ -449,6 +451,7 @@ func TestQuotaSnapshotRoundTripsResetGrants(t *testing.T) {
 }
 
 func TestQuotaOverviewAdvertisesPluginRefresh(t *testing.T) {
+	t.Parallel()
 	const managementKey = "management-secret"
 	cpaServer := newFakeCPA(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Header.Get("Authorization") != "Bearer "+managementKey {
@@ -514,6 +517,7 @@ func TestQuotaOverviewAdvertisesPluginRefresh(t *testing.T) {
 }
 
 func TestQuotaSnapshotRoundTripsPlanLabelsWithoutRewritingHistory(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ provider, planType, label, tier string }{
 		{"kimi", "standard", "Kimi For Coding", "standard"},
 		{"codex", "pro_max", "Pro 500", "elite"},
@@ -545,6 +549,7 @@ func TestQuotaSnapshotRoundTripsPlanLabelsWithoutRewritingHistory(t *testing.T) 
 }
 
 func TestBatchQuotaRefreshPreservesEmptyQuotasAndTotal(t *testing.T) {
+	t.Parallel()
 	fakeCPA := newFakeCPA(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		if strings.HasPrefix(request.URL.Path, "/v8/management/credentials") {
@@ -555,7 +560,7 @@ func TestBatchQuotaRefreshPreservesEmptyQuotasAndTotal(t *testing.T) {
 	}))
 	t.Cleanup(fakeCPA.Close)
 
-	db, err := repository.Open(context.Background(), fmt.Sprintf("file:mem_quota_empty_batch_%d?mode=memory&cache=shared", time.Now().UnixNano()))
+	db, err := repository.Open(context.Background(), apiMemoryDSN())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,6 +616,7 @@ func TestBatchQuotaRefreshPreservesEmptyQuotasAndTotal(t *testing.T) {
 // Preflight refusals happen before POST /consume and carry stable error codes so
 // clients can separate "no credit was touched" from an uncertain consume outcome.
 func TestRedeemQuotaCreditDistinguishesPreflightRefusalsFromUnknownConsumeOutcome(t *testing.T) {
+	t.Parallel()
 	const managementKey = "management-secret"
 	now := time.Now().UTC().Truncate(time.Second)
 	validExpiry := now.Add(24 * time.Hour).Unix()
@@ -745,4 +751,169 @@ func TestRedeemQuotaCreditDistinguishesPreflightRefusalsFromUnknownConsumeOutcom
 			}
 		})
 	}
+}
+
+func TestQuotaOverviewAndDetailRecomputeProviderAvailability(t *testing.T) {
+	t.Parallel()
+	const managementKey = "management-secret"
+	now := time.Now().UTC().Truncate(time.Second)
+
+	cpaServer := newFakeCPA(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Authorization") != "Bearer "+managementKey {
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		if request.URL.Path == "/v8/management/credentials" {
+			_, _ = writer.Write([]byte(`{"files":[
+				{"id":"ag-1","name":"student-pro.json","auth_index":"ag-partial","type":"antigravity","provider":"antigravity","disabled":false},
+				{"id":"ag-2","name":"all-spent.json","auth_index":"ag-spent","type":"antigravity","provider":"antigravity","disabled":false},
+				{"id":"wb-1","name":"workbuddy-ai.json","auth_index":"wb-extra","type":"workbuddy","provider":"workbuddy","oauth_provider":"workbuddy-ai","quota_plugin_id":"omc-workbuddy-oauth","quota_provider":"workbuddy","supports_quota":true},
+				{"id":"wb-2","name":"workbuddy.json","auth_index":"wb-legacy","type":"workbuddy","provider":"workbuddy","quota_provider":"workbuddy","supports_quota":true}
+			]}`))
+			return
+		}
+		if request.URL.Path == "/v8/management/plugins" {
+			_, _ = writer.Write([]byte(`{"plugins":[{"id":"omc-workbuddy-oauth","registered":true,"supports_quota":true,"quota_provider":"workbuddy"}]}`))
+			return
+		}
+		_, _ = writer.Write([]byte(`{}`))
+	}))
+	defer cpaServer.Close()
+
+	handler := testHandler(t, "")
+	appServer := httptest.NewServer(handler.Router())
+	defer appServer.Close()
+
+	cipher, err := crypto.New("01234567890123456789012345678901")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext, nonce, err := cipher.Encrypt([]byte(managementKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.repo.UpsertInstance(context.Background(), domain.CPAInstance{
+		ID:                      "default",
+		Name:                    "Default",
+		BaseURL:                 cpaServer.URL,
+		UsageAddr:               strings.TrimPrefix(cpaServer.URL, "http://"),
+		ManagementKeyCiphertext: ciphertext,
+		ManagementKeyNonce:      nonce,
+		CreatedAt:               now,
+		UpdatedAt:               now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	obsMS := now.UnixMilli()
+	rem := func(v float64) *float64 { return &v }
+	resetMS := now.Add(3 * time.Hour).UnixMilli()
+	// Persist legacy snapshots marked "exhausted" to prove read-time recomputation
+	// fixes existing Antigravity snapshots without requiring a migration or manual refresh.
+	partialWinJSON, _ := json.Marshal([]quota.QuotaWindow{
+		{ID: "ag_gem_5h", Label: "Gemini Models · 5小时限制 (5-Hour)", Scope: "group", RemainingPercent: rem(26), ResetAtMS: &resetMS},
+		{ID: "ag_gem_7d", Label: "Gemini Models · 每周限制 (Weekly)", Scope: "group", RemainingPercent: rem(82), ResetAtMS: &resetMS},
+		{ID: "ag_claude_5h", Label: "Claude and GPT models · 5小时限制 (5-Hour)", Scope: "group", RemainingPercent: rem(0), ResetAtMS: &resetMS},
+		{ID: "ag_claude_7d", Label: "Claude and GPT models · 每周限制 (Weekly)", Scope: "group", RemainingPercent: rem(50), ResetAtMS: &resetMS},
+	})
+	spentWinJSON, _ := json.Marshal([]quota.QuotaWindow{
+		{ID: "ag_gem_5h", Label: "Gemini Models · 5小时限制 (5-Hour)", Scope: "group", RemainingPercent: rem(0), ResetAtMS: &resetMS},
+		{ID: "ag_claude_5h", Label: "Claude and GPT models · 5小时限制 (5-Hour)", Scope: "group", RemainingPercent: rem(0), ResetAtMS: &resetMS},
+	})
+	workBuddyWinJSON, _ := json.Marshal([]quota.QuotaWindow{
+		{ID: "ag_WorkBuddy_bucket_0_0", Label: "WorkBuddy · Total credits", Scope: "group", RemainingPercent: rem(100.0 / 773 * 100), ResetAtMS: &resetMS},
+		{ID: "ag_WorkBuddy_bucket_0_1", Label: "WorkBuddy · Credits", Scope: "group", RemainingPercent: rem(0), ResetAtMS: &resetMS},
+		{ID: "ag_WorkBuddy_bucket_0_2", Label: "WorkBuddy · Extra credits", Scope: "group", RemainingPercent: rem(100.0 / 273 * 100)},
+	})
+	for _, snap := range []repository.QuotaSnapshotRecord{
+		{AuthIndex: "ag-partial", Provider: "antigravity", Status: "exhausted", WindowsJSON: string(partialWinJSON), ObservedAtMS: obsMS},
+		{AuthIndex: "ag-spent", Provider: "antigravity", Status: "exhausted", WindowsJSON: string(spentWinJSON), ObservedAtMS: obsMS},
+		{AuthIndex: "wb-extra", Provider: "workbuddy", Status: "exhausted", WindowsJSON: string(workBuddyWinJSON), ObservedAtMS: obsMS},
+		{AuthIndex: "wb-legacy", Provider: "workbuddy", Status: "exhausted", WindowsJSON: string(workBuddyWinJSON), ObservedAtMS: obsMS},
+	} {
+		if err := handler.repo.SaveQuotaSnapshot(ctx, snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	client := signedInClient(t, appServer.URL+"/api/auth/login", managementKey)
+	resp, err := client.Get(appServer.URL + "/api/v1/management/quota")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("overview status = %d", resp.StatusCode)
+	}
+	var overview struct {
+		Summary quota.QuotaOverviewSummary `json:"summary"`
+		Quotas  []QuotaItemDTO             `json:"quotas"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&overview); err != nil {
+		t.Fatal(err)
+	}
+	if overview.Summary.ExhaustedCount != 1 || overview.Summary.WarningCount != 3 {
+		t.Fatalf("summary = %+v, want exhausted_count=1 warning_count=3", overview.Summary)
+	}
+	byIndex := make(map[string]QuotaItemDTO, len(overview.Quotas))
+	for _, q := range overview.Quotas {
+		byIndex[q.AuthIndex] = q
+	}
+	partial := byIndex["ag-partial"]
+	if partial.Status != "warning" || partial.QuotaExceeded || len(partial.ExhaustedPools) != 1 || partial.ExhaustedPools[0] != "Claude and GPT models" {
+		t.Fatalf("partial item = status:%q quota_exceeded:%v exhausted_pools:%v", partial.Status, partial.QuotaExceeded, partial.ExhaustedPools)
+	}
+	spent := byIndex["ag-spent"]
+	if spent.Status != "exhausted" || !spent.QuotaExceeded || len(spent.ExhaustedPools) != 0 {
+		t.Fatalf("spent item = status:%q quota_exceeded:%v exhausted_pools:%v", spent.Status, spent.QuotaExceeded, spent.ExhaustedPools)
+	}
+
+	detailResp, err := client.Get(appServer.URL + "/api/v1/management/quota/ag-partial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer detailResp.Body.Close()
+	if detailResp.StatusCode != http.StatusOK {
+		t.Fatalf("detail status = %d", detailResp.StatusCode)
+	}
+	var detail struct {
+		Quota quota.NormalizedQuota `json:"quota"`
+	}
+	if err := json.NewDecoder(detailResp.Body).Decode(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Quota.Status != "warning" || len(detail.Quota.ExhaustedPools) != 1 || detail.Quota.ExhaustedPools[0] != "Claude and GPT models" {
+		t.Fatalf("detail quota = status:%q exhausted_pools:%v", detail.Quota.Status, detail.Quota.ExhaustedPools)
+	}
+
+	assertWorkBuddyWindows := func(windows []quota.QuotaWindow) {
+		t.Helper()
+		if len(windows) != 3 || windows[0].IsDisplayOnly || !windows[1].IsDisplayOnly || !windows[2].IsDisplayOnly {
+			t.Fatalf("WorkBuddy windows = %+v; want the full breakdown with only Total credits gating", windows)
+		}
+	}
+	for _, index := range []string{"wb-extra", "wb-legacy"} {
+		workBuddy := byIndex[index]
+		if workBuddy.Status != "warning" || workBuddy.QuotaExceeded {
+			t.Fatalf("WorkBuddy overview = %+v", workBuddy)
+		}
+		assertWorkBuddyWindows(workBuddy.Windows)
+	}
+	wbResp, err := client.Get(appServer.URL + "/api/v1/management/quota/wb-extra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wbResp.Body.Close()
+	var wbDetail struct {
+		Quota quota.NormalizedQuota `json:"quota"`
+	}
+	if err := json.NewDecoder(wbResp.Body).Decode(&wbDetail); err != nil {
+		t.Fatal(err)
+	}
+	if wbResp.StatusCode != http.StatusOK || wbDetail.Quota.Status != "warning" {
+		t.Fatalf("WorkBuddy detail: HTTP %d, quota = %+v", wbResp.StatusCode, wbDetail.Quota)
+	}
+	assertWorkBuddyWindows(wbDetail.Quota.Windows)
 }

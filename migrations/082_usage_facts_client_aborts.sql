@@ -1,0 +1,8 @@
+-- Count HTTP 499 (client closed request) failures separately in permanent usage
+-- facts so provider-health views can exclude client-initiated aborts from
+-- provider failure rates without backfilling historical fact rows.
+--
+-- The columns are added by migrationHook(82) (addUsageFactsClientAbortsTx), not here.
+-- The fork's production database first applied this change as migration 072, before
+-- upstream took 072 for its own migration, so the columns may already exist there and
+-- SQLite has no ADD COLUMN IF NOT EXISTS. This script is intentionally comment-only.

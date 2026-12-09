@@ -2,9 +2,12 @@ package quota
 
 import (
 	"testing"
+
+	"github.com/oh-my-cpa/oh-my-cpa/internal/cpa/management"
 )
 
 func TestParseClaudeResetGrantsRejectsMalformedBlock(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct {
 		name string
 		raw  string
@@ -28,6 +31,7 @@ func TestParseClaudeResetGrantsRejectsMalformedBlock(t *testing.T) {
 }
 
 func TestParseClaudeResetGrantsAcceptsEmptyEndsAtString(t *testing.T) {
+	t.Parallel()
 	raw := `{"cedar_ember":{"eligible":true,"grants":[
 		{"id":"grant-empty","label":"Launch","resets_total":2,"resets_left":1,"ends_at":""},
 		{"id":"grant-space","label":"Bonus","resets_total":1,"resets_left":1,"ends_at":"   "}
@@ -41,7 +45,32 @@ func TestParseClaudeResetGrantsAcceptsEmptyEndsAtString(t *testing.T) {
 	}
 }
 
+func TestClaudeSnapshotPlanRecognizesOnlyKnownPlanHints(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ org, tier, wantType string }{
+		{"claude_pro", "", "pro"},
+		{"claude_team", "default_claude_max_5x", "team_premium"},
+		{"claude_enterprise", "default_raven", "enterprise"},
+		{"claude_max", "default_claude_max_20x", "ultra"},
+		{"", "default_claude_max_5x", "max"},
+		{"", "default_claude_ai", "free"},
+		{"", "default_claude_pro_opaque_suffix", ""},
+		{"unknown", "", ""},
+		{},
+	} {
+		plan := claudeSnapshotPlan(management.AuthFile{Type: "claude", OrganizationType: tc.org, RateLimitTier: tc.tier})
+		if tc.wantType == "" {
+			if plan != nil {
+				t.Errorf("snapshot %q/%q = %+v, want no plan", tc.org, tc.tier, plan)
+			}
+		} else if plan == nil || plan.PlanType != tc.wantType || plan.IsSubscriptionActive != nil {
+			t.Errorf("snapshot %q/%q = %+v, want %q without an activation claim", tc.org, tc.tier, plan, tc.wantType)
+		}
+	}
+}
+
 func TestParseClaudeProfilePlans(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct {
 		name      string
 		raw       string

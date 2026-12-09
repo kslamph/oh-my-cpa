@@ -1,0 +1,60 @@
+services:
+  oh-my-cpa:
+    image: ${OMCPA_IMAGE:-wiziscool/oh-my-cpa:latest}
+    container_name: ${OMCPA_CONTAINER_NAME:-oh-my-cpa}
+    user: ${OMCPA_USER:-10001:10001}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - ${OMCPA_BIND:-127.0.0.1:8080}:8080
+    environment:
+      TZ: ${TZ:-UTC}
+      OMCPA_BASE_PATH: ${OMCPA_BASE_PATH:-/}
+      OMCPA_DATA_DIR: /data
+      OMCPA_DEFAULT_LANGUAGE: ${OMCPA_DEFAULT_LANGUAGE:-}
+      OMCPA_RANKING_SERVICE_URL: ${OMCPA_RANKING_SERVICE_URL:-}
+      OMCPA_CPA_BASE_URL: ${OMCPA_CPA_BASE_URL:?set OMCPA_CPA_BASE_URL}
+      OMCPA_CPA_USAGE_ADDR: ${OMCPA_CPA_USAGE_ADDR:-}
+      OMCPA_CPA_MANAGEMENT_KEY: ${OMCPA_CPA_MANAGEMENT_KEY:?set OMCPA_CPA_MANAGEMENT_KEY}
+      OMCPA_MASTER_KEY: ${OMCPA_MASTER_KEY:?set OMCPA_MASTER_KEY}
+      OMCPA_PUBLIC_URL: ${OMCPA_PUBLIC_URL:-}
+      OMCPA_TRUSTED_PROXY_CIDRS: ${OMCPA_TRUSTED_PROXY_CIDRS:-}
+      OMCPA_USAGE_INGEST_MODE: ${OMCPA_USAGE_INGEST_MODE:-auto}
+      OMCPA_UPDATE_CHECK_ENABLED: ${OMCPA_UPDATE_CHECK_ENABLED:-true}
+      OMCPA_UPDATE_CHECK_ON_PAGE_LOAD: ${OMCPA_UPDATE_CHECK_ON_PAGE_LOAD:-true}
+    volumes:
+      - ${OMCPA_DATA_PATH:-oh-my-cpa-data}:/data
+    restart: unless-stopped
+    extra_hosts:
+      - host.docker.internal:host-gateway
+
+  # Applies the updates the console's System Information page offers. It holds the Docker
+  # socket, which is control of this host's Docker. To update by hand instead, delete
+  # this service and run `docker rm -f oh-my-cpa-updater`: Compose leaves the container
+  # of a deleted service running (docs/install.md, "Upgrading").
+  oh-my-cpa-updater:
+    image: ${OMCPA_IMAGE:-wiziscool/oh-my-cpa:latest}
+    container_name: ${OMCPA_UPDATER_CONTAINER_NAME:-oh-my-cpa-updater}
+    command: ["updater", "serve"]
+    # The socket belongs to root on the host; with every capability dropped this is root
+    # that can open the socket and nothing else.
+    user: "0:0"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+    restart: unless-stopped
+
+volumes:
+  oh-my-cpa-data:
+
+networks:
+  default:
+    name: ${OMCPA_NETWORK_NAME:-oh-my-cpa-standalone}
+    external: ${OMCPA_NETWORK_EXTERNAL:-false}

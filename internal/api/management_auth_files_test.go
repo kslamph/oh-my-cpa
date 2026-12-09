@@ -142,14 +142,12 @@ func doJSON(t *testing.T, client *http.Client, method, url, body string) (*http.
 	return response, raw
 }
 
-var authFilesDBCounter int
-
 func authFilesMemoryDSN(purpose string) string {
-	authFilesDBCounter++
-	return fmt.Sprintf("file:memdb_%s_%d?mode=memory&cache=shared", purpose, authFilesDBCounter)
+	return dashboardMemoryDSN(purpose)
 }
 
 func TestManagementAuthFilesFacadeProjectsAndForwards(t *testing.T) {
+	t.Parallel()
 	const refreshToken = "super-secret-refresh-token"
 	const filesFixture = `{"files":[
 	{"id":"claude-id","name":"claude.json","auth_index":"idx-1","type":"claude","provider":"claude","status":"ok","email":"owner@example.test","success":10,"failed":2,
@@ -508,6 +506,7 @@ func TestManagementAuthFilesFacadeProjectsAndForwards(t *testing.T) {
 }
 
 func TestManagementAuthFileFieldsPatchRequiresReadback(t *testing.T) {
+	t.Parallel()
 	handler := func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		if request.Method == http.MethodPatch && request.URL.Path == "/v8/management/credentials/fields" {
@@ -529,6 +528,7 @@ func TestManagementAuthFileFieldsPatchRequiresReadback(t *testing.T) {
 }
 
 func TestManagementAuthFilesFacadeGuardrails(t *testing.T) {
+	t.Parallel()
 	client, baseURL, _ := startAuthFilesTestServer(t, "management-secret-value", func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(request.URL.Path, "/models") {
@@ -611,6 +611,7 @@ func TestManagementAuthFilesFacadeGuardrails(t *testing.T) {
 }
 
 func TestManagementAuthFileListProjectionSurvivesUnexpectedTimeFormats(t *testing.T) {
+	t.Parallel()
 	client, baseURL, _ := startAuthFilesTestServer(t, "management-secret-value", func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = writer.Write([]byte(`{"files":[
@@ -636,6 +637,7 @@ func TestManagementAuthFileListProjectionSurvivesUnexpectedTimeFormats(t *testin
 }
 
 func TestManagementAuthFilesPartialDeletion(t *testing.T) {
+	t.Parallel()
 	handler := func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		if request.URL.Path == "/v8/management/credentials" && request.Method == http.MethodDelete {
@@ -686,6 +688,7 @@ func TestManagementAuthFilesPartialDeletion(t *testing.T) {
 }
 
 func TestManagementAuthFilesAllFailureDeletion(t *testing.T) {
+	t.Parallel()
 	handler := func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		if request.URL.Path == "/v8/management/credentials" && request.Method == http.MethodDelete {
@@ -730,6 +733,7 @@ func TestManagementAuthFilesAllFailureDeletion(t *testing.T) {
 }
 
 func TestManagementAuthFilesEmptyOrContradictoryResponse(t *testing.T) {
+	t.Parallel()
 	// Empty response {} must not imply success
 	handler := func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
@@ -768,6 +772,7 @@ func TestManagementAuthFilesEmptyOrContradictoryResponse(t *testing.T) {
 }
 
 func TestNormalizeDeleteResponseTableDriven(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name              string
 		requested         []string
@@ -835,6 +840,7 @@ func TestNormalizeDeleteResponseTableDriven(t *testing.T) {
 }
 
 func TestAuthFileProjectionTruncatesDeterministically(t *testing.T) {
+	t.Parallel()
 	signals := make(map[string]any, 70)
 	for index := 0; index < 70; index++ {
 		signals[fmt.Sprintf("signal-%02d", index)] = index
@@ -880,6 +886,7 @@ func TestAuthFileProjectionTruncatesDeterministically(t *testing.T) {
 // response: a unit test of the projection helpers cannot see a handler that stops
 // calling them, or a DTO tag that drops the bounded map.
 func TestManagementAuthFilesEndpointBoundsQuotaProjection(t *testing.T) {
+	t.Parallel()
 	signals := make(map[string]any, 70)
 	for index := 0; index < 70; index++ {
 		signals[fmt.Sprintf("signal-%02d", index)] = fmt.Sprintf("value-%02d", index)
@@ -944,7 +951,53 @@ func TestManagementAuthFilesEndpointBoundsQuotaProjection(t *testing.T) {
 	}
 }
 
+func TestManagementAuthFilesProjectsOnlyKnownClaudePlanMetadata(t *testing.T) {
+	t.Parallel()
+	filesFixture := fmt.Sprintf(`{"files":[
+		{"name":"live.json","provider":"claude","organization_type":" CLAUDE_TEAM ","rate_limit_tier":"default_claude_max_5x","subscription_status":"active"},
+		{"name":"disk.json","type":"claude","rate_limit_tier":"default_claude_pro"},
+		{"name":"unsafe.json","provider":"claude","organization_type":%q,"rate_limit_tier":"default_claude_max_5x_opaque_value"},
+		{"name":"other.json","provider":"gemini","organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"},
+		{"name":"legacy.json","provider":"claude"},
+		{"name":"malformed.json","provider":"claude","organization_type":{},"rate_limit_tier":42}
+	]}`, strings.Repeat("x", managementAuthFileFieldLimit+1))
+	client, baseURL, _ := startDashboardTestServer(t, func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/v8/management/credentials" {
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(filesFixture))
+	})
+	response, raw := doJSON(t, client, http.MethodGet, baseURL+"/omc/api/v1/management/auth-files", "")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("list status = %d body = %s", response.StatusCode, raw)
+	}
+	var listed struct {
+		Files []map[string]json.RawMessage `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Files) != 6 {
+		t.Fatalf("got %d projected files, want 6", len(listed.Files))
+	}
+	for _, item := range listed.Files {
+		var wantOrg, wantTier string
+		switch string(item["name"]) {
+		case `"live.json"`:
+			wantOrg, wantTier = `"claude_team"`, `"default_claude_max_5x"`
+		case `"disk.json"`:
+			wantTier = `"default_claude_pro"`
+		}
+		if string(item["organization_type"]) != wantOrg || string(item["rate_limit_tier"]) != wantTier || item["subscription_status"] != nil {
+			t.Fatalf("unexpected plan projection for %s: organization_type=%s rate_limit_tier=%s subscription_status=%s", item["name"], item["organization_type"], item["rate_limit_tier"], item["subscription_status"])
+		}
+	}
+}
+
 func TestManagementAuthFilesProjectsAndValidatesTOSAppealLinks(t *testing.T) {
+	t.Parallel()
 	longLabel := strings.Repeat("a", managementAuthFileFieldLimit+64)
 	longURL := "https://support.google.com/accounts/contact/suspended?" + strings.Repeat("x", managementAuthFileFieldLimit)
 	filesFixture := fmt.Sprintf(`{"files":[

@@ -1,0 +1,105 @@
+/* The consent screen an external agent's approval link opens. The shell, header and column are the
+   sign-in page's (`auth-*` in index.css); these are the parts only this screen has. */
+
+.card {
+  max-width: 480px;
+}
+
+/* The page's one title, left-aligned with the request under it, as on the sign-in page. */
+.card :global(.auth-title) {
+  margin-bottom: 8px;
+  text-align: start;
+  font-size: var(--text-figure);
+  letter-spacing: var(--tracking-tight);
+}
+
+.intro {
+  margin: 0 0 24px;
+  color: var(--fg-2);
+  font-size: var(--text-body);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+
+/* One raised surface holds the request: head, the change, then the decision or its outcome. */
+.request {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-edge);
+}
+
+.request-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.request-name {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.request-title {
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.request-id {
+  color: var(--muted);
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}
+
+.request-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: var(--text-body);
+}
+
+/* The change keeps the approval card's field block, so a decided request reads as it was asked. */
+.request-body :global(dl) {
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--thread-field);
+}
+
+.outcome {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.outcome > div {
+  align-self: stretch;
+}
+
+/* One sentence a line: what allowing does, then how long the request waits. */
+.fine {
+  display: flex;
+  flex-direction: column;
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+}
+
+.console {
+  margin-top: 16px;
+  padding-inline: 0;
+}
+
+@media (max-width: 640px) {
+  .request { padding: 14px; }
+}

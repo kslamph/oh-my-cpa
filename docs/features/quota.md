@@ -5,25 +5,35 @@
 Quota observations are initiated server-side against fixed provider
 endpoints (`internal/quota/service.go`) or CPA's plugin quota endpoint. **OMC Settings →
 Quota** (`omc_quota_auto_refresh`) controls automatic post-reset reads and scheduled
-sweeps, and automatically clears CPA cooldowns when all windows have room or recovery
-times have passed. That release is credential-wide, so it is withheld while any model on
-the credential is still resting. Claude quota reads serialize and respect `Retry-After`
+sweeps, and automatically clears CPA cooldowns when recovery times have passed or a
+fresh reading confirms restored capacity: all-required providers require room across
+every window, while independent-pool providers such as Antigravity require at least one
+independent model pool to state complete positive capacity. That release is
+credential-wide, so it is withheld while any model on the credential is still resting.
+Claude quota reads serialize and respect `Retry-After`
 backoff; Meta Muse credentials refresh only on manual request.
+Codex and Claude credentials also update their standard account-level quota
+windows and reset instants in real time from upstream response headers carried
+by ingested usage events, preserving previously observed subscription plans,
+reset credits/grants, and model-scoped windows while notifying open console
+views immediately when readings change.
 
 Each Claude credential reuses the subscription plan from its last successful profile
-read for six hours, while usage windows, extra usage, and balances update whenever a
-usage read succeeds. A live profile read runs on the first refresh after startup, after
+read for six hours; standard usage windows also update from upstream response headers,
+while extra usage and balances update whenever a usage read succeeds. A live profile read runs on the first refresh after startup, after
 the six-hour window expires, or when CPA replaces the credential at the same runtime
 index. If the profile endpoint returns HTTP 429, the refresh stops before reading usage
 and enters the provider pause, during which deferred refreshes contact neither endpoint
-and keep the credential's cached profile plan when available. After a profile failure or
-invalid payload, the refresh keeps the last profile observed for that credential in the
-current process when available. Without such an observation, a refresh whose usage read
-succeeds leaves the plan tier unknown until a live profile succeeds for the current
-credential. After a restart, a refresh whose usage read also fails retains the stored
-snapshot's stale plan. After a detected credential replacement, the replaced credential's
-stored plan and usage windows are withheld until live reads succeed for the replacement.
-The refresh retries the profile on the next refresh permitted by backoff.
+and keep the credential's cached profile plan when available. A failed or unusable
+profile response also keeps the last profile observed for that credential in the
+current process. Without that observation, a successful usage read uses recognized plan
+metadata from CPA's credential list when available, or leaves the plan tier unknown.
+If usage fails or the read is deferred, the refresh preserves an available stale
+local plan before using CPA hints. CPA hints do not establish whether a subscription
+is active; a live or cached profile takes precedence, including when it resolves to Free.
+After a detected credential replacement, the previous credential's stored plan and
+usage windows are withheld until live reads succeed for the replacement. The profile
+is retried on the next refresh permitted by backoff.
 
 ## Cooldown scope
 
@@ -57,3 +67,36 @@ be deleted while its run is in flight. Disabled and unavailable credentials are 
 `credential_disabled` and `credential_unavailable` instead of being woken. An outcome left
 uncertain by the transport or by an OMC restart is recorded as unknown and never resent
 automatically. Each task keeps its newest 50 run records.
+
+## Auto-pause
+
+OAuth management's **Auto-pause** drawer (`omc_quota_auto_pause`) configures global 5-hour
+and weekly used-percentage thresholds (`1–99%` active; `100%` or unset disables pausing),
+with optional per-credential overrides (`inherit`, `custom`, or `off`) in the credential
+details drawer. The console states each rule as remaining quota with a per-window switch:
+"stop scheduling when remaining quota reaches 10%" stores a used threshold of `90`.
+
+Auto-pause applies to every credential whose quota is read as one account-wide five-hour or
+weekly window: Codex, Claude, Kimi, xAI, Devin and Meta. Disabling such a credential is a
+faithful expression of either window's threshold, and `capabilities.auto_pause_supported`
+reports the same rule to the console, which hides the per-credential editor on credentials
+it does not cover. A window is identified by the kind the provider declares, or by its
+length when it declares only a duration — Meta reports `window_duration_mins`, so its
+300-minute window is the 5-hour window. A declared kind wins over a similar length: a
+window a provider calls custom keeps that verdict even when it is close to five hours. A
+provider's other windows stay out of it: a model-scoped quota, a daily bucket, or a
+monthly allowance never gates.
+
+Antigravity and plugin credentials publish one quota pool per model group instead. A pool
+exhausting says nothing about the models another pool still serves, and OMC's only
+scheduling write disables the whole credential — CPA exposes no per-model or per-pool
+write, and its provider-wide `oauth.excluded-models` list would affect every credential of
+that provider. Pausing those credentials is therefore unoffered rather than approximated.
+
+When an eligible window meets or exceeds an active threshold (`1–99%`) and reports a valid
+future reset time, OMC disables the credential in CPA and re-enables it automatically after
+the latest breached reset window plus a 60-second grace period. Redeeming a reset credit can
+resume the credential earlier when a fresh reading confirms that no enabled threshold is
+still breached. A manual disable through OMC takes precedence; a manual early resume
+suppresses re-pausing for that reset cycle. If the credential identity changes while paused,
+OMC records the mismatch in the audit log and leaves enablement to the operator.

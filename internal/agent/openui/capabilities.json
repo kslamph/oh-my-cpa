@@ -1412,6 +1412,12 @@
               "hugging_face_id": {
                 "type": "string"
               },
+              "endpoint_provider": {
+                "type": "string"
+              },
+              "endpoint_tag": {
+                "type": "string"
+              },
               "prompt_price_per_1m": {
                 "type": "number"
               },
@@ -1462,7 +1468,7 @@
                     },
                     "time_zone": {
                       "type": "string",
-                      "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                      "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                     },
                     "weekdays": {
                       "type": [
@@ -1472,7 +1478,7 @@
                       "items": {
                         "type": "integer"
                       },
-                      "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                      "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                     },
                     "holiday_calendar": {
                       "type": "string",
@@ -1730,7 +1736,7 @@
                   },
                   "time_zone": {
                     "type": "string",
-                    "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                    "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                   },
                   "weekdays": {
                     "type": [
@@ -1740,7 +1746,7 @@
                     "items": {
                       "type": "integer"
                     },
-                    "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                    "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                   },
                   "holiday_calendar": {
                     "type": "string",
@@ -1789,6 +1795,12 @@
               "type": "string"
             },
             "upstream_id": {
+              "type": "string"
+            },
+            "endpoint_provider": {
+              "type": "string"
+            },
+            "endpoint_tag": {
               "type": "string"
             },
             "match_kind": {
@@ -1915,6 +1927,12 @@
                 "hugging_face_id": {
                   "type": "string"
                 },
+                "endpoint_provider": {
+                  "type": "string"
+                },
+                "endpoint_tag": {
+                  "type": "string"
+                },
                 "prompt_price_per_1m": {
                   "type": "number"
                 },
@@ -1965,7 +1983,7 @@
                       },
                       "time_zone": {
                         "type": "string",
-                        "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                        "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                       },
                       "weekdays": {
                         "type": [
@@ -1975,7 +1993,7 @@
                         "items": {
                           "type": "integer"
                         },
-                        "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                        "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                       },
                       "holiday_calendar": {
                         "type": "string",
@@ -2139,6 +2157,12 @@
               "hugging_face_id": {
                 "type": "string"
               },
+              "endpoint_provider": {
+                "type": "string"
+              },
+              "endpoint_tag": {
+                "type": "string"
+              },
               "prompt_price_per_1m": {
                 "type": "number"
               },
@@ -2189,7 +2213,7 @@
                     },
                     "time_zone": {
                       "type": "string",
-                      "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                      "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                     },
                     "weekdays": {
                       "type": [
@@ -2199,7 +2223,7 @@
                       "items": {
                         "type": "integer"
                       },
-                      "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                      "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                     },
                     "holiday_calendar": {
                       "type": "string",
@@ -2355,6 +2379,12 @@
                 "hugging_face_id": {
                   "type": "string"
                 },
+                "endpoint_provider": {
+                  "type": "string"
+                },
+                "endpoint_tag": {
+                  "type": "string"
+                },
                 "prompt_price_per_1m": {
                   "type": "number"
                 },
@@ -2405,7 +2435,7 @@
                       },
                       "time_zone": {
                         "type": "string",
-                        "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                        "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                       },
                       "weekdays": {
                         "type": [
@@ -2415,7 +2445,7 @@
                         "items": {
                           "type": "integer"
                         },
-                        "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                        "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                       },
                       "holiday_calendar": {
                         "type": "string",
@@ -2702,7 +2732,7 @@
                     },
                     "time_zone": {
                       "type": "string",
-                      "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                      "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                     },
                     "weekdays": {
                       "type": [
@@ -2712,7 +2742,7 @@
                       "items": {
                         "type": "integer"
                       },
-                      "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                      "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                     },
                     "holiday_calendar": {
                       "type": "string",
@@ -2761,6 +2791,12 @@
                 "type": "string"
               },
               "upstream_id": {
+                "type": "string"
+              },
+              "endpoint_provider": {
+                "type": "string"
+              },
+              "endpoint_tag": {
                 "type": "string"
               },
               "match_kind": {
@@ -2887,6 +2923,12 @@
                   "hugging_face_id": {
                     "type": "string"
                   },
+                  "endpoint_provider": {
+                    "type": "string"
+                  },
+                  "endpoint_tag": {
+                    "type": "string"
+                  },
                   "prompt_price_per_1m": {
                     "type": "number"
                   },
@@ -2937,7 +2979,7 @@
                         },
                         "time_zone": {
                           "type": "string",
-                          "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                          "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                         },
                         "weekdays": {
                           "type": [
@@ -2947,7 +2989,7 @@
                           "items": {
                             "type": "integer"
                           },
-                          "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                          "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                         },
                         "holiday_calendar": {
                           "type": "string",
@@ -3201,6 +3243,12 @@
                     },
                     "completion_price_per_1m": {
                       "type": "number"
+                    },
+                    "endpoint_provider": {
+                      "type": "string"
+                    },
+                    "endpoint_tag": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3313,7 +3361,7 @@
                   },
                   "time_zone": {
                     "type": "string",
-                    "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                    "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                   },
                   "weekdays": {
                     "type": [
@@ -3323,7 +3371,7 @@
                     "items": {
                       "type": "integer"
                     },
-                    "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                    "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                   },
                   "holiday_calendar": {
                     "type": "string",
@@ -3472,7 +3520,7 @@
                   },
                   "time_zone": {
                     "type": "string",
-                    "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                    "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                   },
                   "weekdays": {
                     "type": [
@@ -3482,7 +3530,7 @@
                     "items": {
                       "type": "integer"
                     },
-                    "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                    "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                   },
                   "holiday_calendar": {
                     "type": "string",
@@ -3531,6 +3579,12 @@
               "type": "string"
             },
             "upstream_id": {
+              "type": "string"
+            },
+            "endpoint_provider": {
+              "type": "string"
+            },
+            "endpoint_tag": {
               "type": "string"
             },
             "match_kind": {
@@ -3613,7 +3667,7 @@
                 },
                 "time_zone": {
                   "type": "string",
-                  "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                  "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                 },
                 "weekdays": {
                   "type": [
@@ -3623,7 +3677,7 @@
                   "items": {
                     "type": "integer"
                   },
-                  "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                  "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                 },
                 "holiday_calendar": {
                   "type": "string",
@@ -3797,7 +3851,7 @@
               },
               "time_zone": {
                 "type": "string",
-                "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
               },
               "weekdays": {
                 "type": [
@@ -3807,7 +3861,7 @@
                 "items": {
                   "type": "integer"
                 },
-                "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
               },
               "holiday_calendar": {
                 "type": "string",
@@ -4517,8 +4571,17 @@
                     "reset_accuracy": {
                       "type": "string"
                     },
+                    "observed_at_ms": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
                     "description": {
                       "type": "string"
+                    },
+                    "is_display_only": {
+                      "type": "boolean"
                     },
                     "model_families": {
                       "type": [
@@ -4628,6 +4691,15 @@
                     "scope"
                   ],
                   "additionalProperties": false
+                }
+              },
+              "exhausted_pools": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
                 }
               },
               "recommendation": {
@@ -4835,8 +4907,17 @@
               "reset_accuracy": {
                 "type": "string"
               },
+              "observed_at_ms": {
+                "type": [
+                  "null",
+                  "integer"
+                ]
+              },
               "description": {
                 "type": "string"
+              },
+              "is_display_only": {
+                "type": "boolean"
               },
               "model_families": {
                 "type": [
@@ -4946,6 +5027,15 @@
               "scope"
             ],
             "additionalProperties": false
+          }
+        },
+        "exhausted_pools": {
+          "type": [
+            "null",
+            "array"
+          ],
+          "items": {
+            "type": "string"
           }
         },
         "recommendation": {
@@ -6782,7 +6872,7 @@
                       },
                       "time_zone": {
                         "type": "string",
-                        "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                        "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                       },
                       "weekdays": {
                         "type": [
@@ -6792,7 +6882,7 @@
                         "items": {
                           "type": "integer"
                         },
-                        "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                        "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                       },
                       "holiday_calendar": {
                         "type": "string",
@@ -6841,6 +6931,12 @@
                   "type": "string"
                 },
                 "upstream_id": {
+                  "type": "string"
+                },
+                "endpoint_provider": {
+                  "type": "string"
+                },
+                "endpoint_tag": {
                   "type": "string"
                 },
                 "match_kind": {
@@ -6960,7 +7056,7 @@
                 },
                 "time_zone": {
                   "type": "string",
-                  "description": "IANA zone the window is read in, such as Asia/Shanghai; omit for UTC"
+                  "description": "IANA billing zone for the schedule, such as Asia/Shanghai; omit for UTC"
                 },
                 "weekdays": {
                   "type": [
@@ -6970,7 +7066,7 @@
                   "items": {
                     "type": "integer"
                   },
-                  "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; omit for every day"
+                  "description": "ISO weekdays 1 (Mon) through 7 (Sun) on the time_zone clock; applies to whole days if utc_start and utc_end are omitted"
                 },
                 "holiday_calendar": {
                   "type": "string",
@@ -8680,6 +8776,56 @@
         "revision",
         "settings",
         "members"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "routing_release_session_affinity",
+    "description": "Release CPA sticky session-affinity bindings for one session_id or for all sessions pinned to one credential (auth_index and/or name). In-flight requests are unaffected.",
+    "permission": "write",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "auth_index": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "auth_index": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "integer"
+        },
+        "cache_removed": {
+          "type": "integer"
+        },
+        "lcp_removed": {
+          "type": "integer"
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "removed",
+        "cache_removed",
+        "lcp_removed",
+        "active"
       ],
       "additionalProperties": false
     }

@@ -15,7 +15,7 @@ their actual endpoint/response behavior, not by inventing data when a field is a
 
 Plugin login discovery follows the identifiers declared in the installed-plugin list,
 bounded by the [plugin DTO projection](../internal/api/management_plugin_projection.go).
-The [shared identity resolver](../web/src/types/pluginOAuthProviders.ts) distinguishes
+The [shared identity resolver](../apps/web/src/shared/types/pluginOAuthProviders.ts) distinguishes
 login entries from their owning plugin's credential identity and branding, while retaining
 older single-entry declarations. A plugin that publishes `oauth_provider_entries` names
 and draws each login portal for itself; the plugin-wide logo remains the fallback, so a
@@ -27,7 +27,11 @@ credential's `oauth_provider` files it under the entry that issued it, with that
 name and artwork; a gateway that does not report it groups those credentials by type.
 A plugin quota's bucket `description` and its `summary` are the only amounts the plugin
 ABI carries, so OMC keeps both, bounded to one line of display text, in the stored
-reading.
+reading. OMC identifies the WorkBuddy quota contract by the plugin ID CPA selects,
+independently of the sign-in portal. Its total credit balance governs availability;
+base and extra buckets within that total remain visible as `is_display_only` windows.
+A separate prepaid balance may keep the credential available when the cycle balance
+runs out.
 OMC does not infer undeclared credential families from naming similarities. Plugin logos
 may be inline images or absolute HTTP(S) URLs loaded by the browser, independently of
 OMC's egress network. A store entry CPA has not installed carries the same artwork as an
@@ -53,7 +57,7 @@ Plugin-store translations are optional publisher metadata, not a plugin page's
 language or installation identity. The [locale projection](../internal/api/management_plugin_projection.go)
 decodes CPA's HTML entities once before bounding the allowlisted text and validating
 URLs. Consumers still render the decoded values as text. The browser's
-[shared metadata selector](../web/src/types/pluginStoreMetadata.ts) maps OMC's reading
+[shared metadata selector](../apps/web/src/shared/types/pluginStoreMetadata.ts) maps OMC's reading
 languages explicitly, keeps Simplified and Traditional Chinese separate, and falls
 back to base metadata per missing field. Cards, catalog-derived installed information,
 confirmation names and search use that selection; IDs, provenance, trust and install
@@ -99,7 +103,7 @@ of CPA's runtime hot reload. Applied-runtime changes are observed separately, so
 later hot reload cannot remain hidden behind an unchanged file revision.
 
 The visual editor exposes shared Claude header and OAuth login scope settings through
-the [configuration schema](../web/src/types/configSchema.ts) and the existing change-set
+the [configuration schema](../apps/web/src/shared/types/configSchema.ts) and the existing change-set
 path. When `oauth.providers.claude.oauth-include-create-api-key` is omitted from the
 saved baseline, it stays omitted while matching CPA's default (`true`) and persists an
 explicit `false` opt-out; saved explicit values follow the baseline-aware writer
@@ -135,13 +139,32 @@ Do not promise rollback that CPA cannot perform.
 
 Provider credentials are edited within their v8 groups. Preserve group metadata,
 unknown fields and sibling keys when changing one credential; array order is not
-identity. Provider moves, regrouping and removals must retain the intended credential
-and only its intended changes. Client access keys and upstream provider keys occupy
-different configuration trees.
+identity. The API Connections console manages each stored CPA v8 configuration group
+as one connection (`?connection=true`), while routing, usage attribution and
+non-connection callers keep their per-key positional runtime identities. Separate
+stored groups are never auto-merged. Group writes verify full credential membership
+(`expected_auth_indexes`) before deleting or replacing keys, mutate stored groups
+directly without flattening away group defaults or per-key overrides, refuse protocol
+moves into `openai-compatibility` that would drop mixed enabled states, model
+exclusions, distinct per-key retry/cooling policies or per-key
+endpoint/header/prefix/priority/model overrides, and remap positional overlays and
+balance pins atomically in SQLite after verified readback. Before patching CPA for a
+grouped create, update, delete or protocol move, OMC durably records a secret-free
+write-ahead remap intent in SQLite (aborting before touching CPA if persistence
+fails), discards the intent if CPA refuses the patch, and clears it in the same
+SQLite transaction as the verified overlay commit. If post-write readback lags or
+fails (`502 provider_metadata_unverified`) or local overlay persistence fails after an
+accepted CPA write (`500 provider_commit_partial`), the intent remains durable across
+restarts, blocks conflicting positional writes on affected families (`503
+provider_metadata_unverified`), and reconciles automatically once CPA's stored and
+runtime views confirm the new layout; uncommitted prepared intents stay pending while
+their `If-Match` patch could still land and are discarded only once CPA's config
+revision moves on or the write can no longer land. Client access keys and upstream
+provider keys occupy different configuration trees.
 
 API-key connection reuse is credential-scoped, not a global or OAuth policy.
-The provider editor keeps the group's connection-pool default separate from each
-key's raw override, with inheritance resolved per field. A missing or null key
+The API Connections editor keeps the group's connection-pool default separate from
+each key's raw override, with inheritance resolved per field. A missing or null key
 field inherits the group; an empty block remains an opt-in, and explicit false
 and zero remain explicit. Removing a key block restores inheritance, not a forced
 off state. Unrelated edits keep the original block ownership, including an
@@ -153,6 +176,12 @@ The trusted Plugin Host is a separate native-response boundary; its fixed origin
 credential separation, audit and write-backup requirements are in
 [Architecture](dev/architecture.md#trusted-plugin-pages). It is not permission to add
 native responses to the ordinary facade or an arbitrary HTTP proxy.
+
+Claude credentials on CPA v8.1.12 and later may carry `organization_type` and
+`rate_limit_tier` in the credential list, including its disk fallback. OMC exposes
+only recognized values in its credential facade. These fields are
+[quota plan hints](features/quota.md#quota-refresh); the credential list does not
+report subscription status.
 
 ## Credential recovery evidence
 
@@ -194,7 +223,7 @@ without OAuth interaction material.
 | --- | --- |
 | Endpoint handling and configuration changes | [`internal/cpa/management`](../internal/cpa/management) |
 | Layout parsing, masking and lossless node edits | [`internal/cpa/configyaml`](../internal/cpa/configyaml) |
-| Configuration editor fields and validation | [`web/src/components/config`](../web/src/components/config) |
+| Configuration editor fields and validation | [`apps/web/src/features/config/components`](../apps/web/src/features/config/components) |
 | Credential discovery and stable identity | [`internal/cpa/discovery`](../internal/cpa/discovery) |
 | Usage wire evidence and accounting | [`internal/usage`](../internal/usage) |
 | Quota observations | [`internal/quota`](../internal/quota) |
@@ -220,6 +249,14 @@ Evidence is saved with the request in `usage_events.structured_usage`, follows r
 retention, and is immutable after insertion. Historical rows remain NULL; no inbox replay
 or backfill is implied. The single-request API and Agent/MCP `requests_get` expose bounded
 typed projections. Lists and permanent aggregate facts do not acquire this detail payload.
+
+Request lists and detail also project a supported plugin's primary meter as
+`plugin_usage`. OMC matches CPA's execution label (`plugin:<id>`) and accepts only
+measurements registered for that ID. WorkBuddy reports `omc-workbuddy-oauth:credits`
+with unit `credits`. The execution label identifies the metering contract, not the
+publisher. A missing measurement leaves its value absent; an observed zero is
+preserved, and the console prints the request's model-pricing estimate whenever the
+meter reported nothing. Plugin measurements do not contribute to aggregate usage or cost.
 
 These observations are independent of the canonical disjoint token partition. Iteration,
 modality and cache-TTL counters must not be added to existing totals. Upstream-reported

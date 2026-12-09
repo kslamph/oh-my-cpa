@@ -1,0 +1,212 @@
+/* StatTiles.module.css — a strip of tiles, each a reading that doubles as a choice.
+   Each tile is a card on the page; the pointer raises it and the selected one is picked up and lit. */
+
+.stat-tiles {
+  display: grid;
+  grid-template-columns: repeat(var(--stat-tile-count, 4), minmax(0, 1fr));
+  gap: 8px;
+}
+
+.stat-tile {
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 16px;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: var(--select-transition);
+}
+
+.stat-tile:active {
+  transform: scale(var(--press-scale));
+}
+
+.stat-tile:hover {
+  background: var(--hover-inset);
+  box-shadow: var(--shadow-raised);
+}
+
+.stat-tile-active,
+.stat-tile-active:hover {
+  box-shadow: var(--shadow-selected);
+  background: var(--select-surface);
+}
+
+.stat-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.stat-tile-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.stat-tile-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stat-tile-pip {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.pip-success { background: var(--success); }
+.pip-warn { background: var(--warn); }
+.pip-danger { background: var(--danger); }
+.pip-accent { background: var(--accent); }
+
+/* The chosen tile's name reads in the ink its figure does: it is the one being read. */
+.stat-tile-active .stat-tile-label {
+  color: var(--fg);
+}
+
+.stat-tile-value {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 0 auto;
+  max-width: 100%;
+  color: var(--fg);
+  font-size: var(--text-figure);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.stat-tile-value > span {
+  display: inline-flex;
+  align-items: center;
+}
+
+.stat-tile-foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: auto;
+  max-width: 100%;
+  min-height: 16px;
+  overflow: hidden;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.stat-success {
+  color: var(--success);
+}
+
+.stat-danger {
+  color: var(--danger);
+}
+
+.stat-warn {
+  color: var(--warn);
+}
+
+/* The phone's thumb belongs to the segmented layout below; the desktop tiles mark their own. */
+.stat-tiles::before { display: none; }
+
+@media (max-width: 640px) {
+  /* Readings that are the page's content keep their cards, two to a row. */
+  .stat-tiles[data-phone='grid'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stat-tiles[data-phone='grid'] .stat-tile {
+    padding: 10px 12px;
+  }
+  .stat-tiles[data-phone='grid'] .stat-tile-value {
+    font-size: var(--text-heading);
+  }
+
+  /* A filter strip becomes a segmented filter: one well, each segment its label and its count
+     on one line, the selected one lifted on a thumb that glides between segments - the same control
+     as every other segmented switch. Four boxed tiles stood taller than the records they filter and
+     repeated the header's own summary; one line states the same four numbers and reads at once as
+     the control it is. */
+  .stat-tiles[data-phone='segmented'] {
+    gap: 2px;
+    padding: 2px;
+    box-shadow: var(--shadow-well);
+    border-radius: var(--radius-md);
+    background: var(--thread-field);
+  }
+  .stat-tiles[data-phone='segmented']::before { display: block; }
+  /* A label and a count too long to share a segment wrap the count under the label, and a label
+     too long for the segment breaks between words, instead of either being cut short. */
+  .stat-tiles[data-phone='segmented'] .stat-tile {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    align-content: center;
+    justify-content: center;
+    gap: 0 6px;
+    min-height: 32px;
+    padding: 0 4px;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    box-shadow: none;
+    transition: background-color var(--motion-fast) var(--ease-standard);
+  }
+  .stat-tiles[data-phone='segmented'] .stat-tile:hover {
+    background: transparent;
+    box-shadow: none;
+  }
+  .stat-tiles[data-phone='segmented'] .stat-tile-active,
+  .stat-tiles[data-phone='segmented'] .stat-tile-active:hover {
+    background: var(--thumb-bg);
+    box-shadow: var(--shadow-control);
+  }
+  .stat-tiles[data-phone='segmented'][data-thumb] .stat-tile-active,
+  .stat-tiles[data-phone='segmented'][data-thumb] .stat-tile-active:hover {
+    background: transparent;
+    box-shadow: none;
+  }
+  .stat-tiles[data-phone='segmented'] .stat-tile-label {
+    gap: 4px;
+    min-width: 0;
+    font-size: var(--text-caption);
+    line-height: var(--leading-tight);
+    text-align: center;
+    white-space: normal;
+  }
+  .stat-tiles[data-phone='segmented'] .stat-tile-label-text {
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .stat-tiles[data-phone='segmented'] .stat-tile-value {
+    flex: none;
+    font-size: var(--text-caption);
+    letter-spacing: normal;
+  }
+  .stat-tiles[data-phone='segmented'] .stat-tile-foot {
+    display: none;
+  }
+  /* Four segments in one row wrapped each label to its own number of lines, so the strip read
+     ragged. Two rows of two give every segment room for one line at the same height (enlarged text
+     still wraps); the thumb glides in both directions. */
+  .stat-tiles[data-phone='segmented']:has(> :nth-child(4)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

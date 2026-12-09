@@ -95,15 +95,56 @@ func NormalizeModelKey(value string) string {
 	return key.String()
 }
 
+// routerVariantTags are OpenRouter/gateway routing suffixes appended to a model
+// name after ':'. Unlike CPA's "provider:model" prefix, these name a routing
+// modifier rather than a model slug.
+var routerVariantTags = map[string]struct{}{
+	"free":     {},
+	"online":   {},
+	"nitro":    {},
+	"floor":    {},
+	"exacto":   {},
+	"extended": {},
+	"beta":     {},
+	"thinking": {},
+}
+
+func looksLikeModelBeforeColon(prefix string) bool {
+	for _, r := range prefix {
+		if r == '-' || (r >= '0' && r <= '9') {
+			return true
+		}
+	}
+	return false
+}
+
 // StripProviderPrefix keeps the part after the last routing separator of a CPA
-// model name — CPA often routes "openai/gpt-5" or "openai:gpt-5". It is for CPA
-// names only: an OpenRouter id's ':' introduces a variant, not a model.
+// model name — CPA often routes "openai/gpt-5" or "openai:gpt-5". A ':' that
+// follows a '/' ("openai/gpt-5:online") or attaches a router variant suffix to
+// a model name ("gpt-5:free") is preserved as part of the model identity so
+// variant tags are never collapsed into standalone model slugs.
 func StripProviderPrefix(value string) string {
-	if idx := strings.LastIndexAny(value, "/:"); idx >= 0 {
-		return value[idx+1:]
+	slash := strings.LastIndexByte(value, '/')
+	colon := strings.LastIndexByte(value, ':')
+	if slash >= 0 {
+		return value[slash+1:]
+	}
+	if colon >= 0 {
+		suffix := strings.ToLower(value[colon+1:])
+		if _, isVariant := routerVariantTags[suffix]; isVariant && looksLikeModelBeforeColon(value[:colon]) {
+			return value
+		}
+		return value[colon+1:]
 	}
 	return value
 }
+
+// UpstreamSlug is an OpenRouter id without its author namespace.
+func UpstreamSlug(id string) string { return upstreamSlug(id) }
+
+// ModelVersion is the first number a model name carries, normalized so a dash
+// and a dot between two numbers read the same.
+func ModelVersion(value string) string { return modelVersion(value) }
 
 // upstreamSlug is an OpenRouter id without its author namespace.
 func upstreamSlug(id string) string {
@@ -413,6 +454,12 @@ func stripOneMetadataReasoningSuffix(value string) string {
 // resolve, such as a reasoning-effort decoration ("gpt-5.4-mini-high"). The
 // console offers them for one-click adoption; they are never applied on their
 // own, because resemblance is not identity.
+//
+// A candidate the automatic match did not confirm must be the requested name
+// plus decorations a gateway appends — a release date, "latest", a reasoning
+// effort — and must carry the same version number. A listed name that would have
+// to gain a version or a family qualifier to become the candidate is a different
+// model, so offering it here is how a lookalike gets mistaken for the model.
 func (c Catalog) Suggest(model string, limit int) []UpstreamModel {
 	if limit <= 0 {
 		return nil
@@ -438,12 +485,16 @@ func (c Catalog) Suggest(model string, limit int) []UpstreamModel {
 		official bool
 	}
 	wanted := modelTokens(StripProviderPrefix(model))
+	version := modelVersion(StripProviderPrefix(model))
 	index := c.ensureIndex()
 	var ranked []scored
 	for _, entry := range index.suggest {
 		candidate := entry.model
 		prefix := commonPrefix(key, entry.slugKey)
 		if candidate.ID != preferredID && (prefix < 4 || prefix*2 < len(entry.slugKey)) {
+			continue
+		}
+		if candidate.ID != preferredID && (!sameModelVersion(version, entry.model.ID) || !suggestionAddsOnlyDecorations(wanted, entry.tokens)) {
 			continue
 		}
 		official := false
@@ -494,6 +545,71 @@ func commonPrefix(left, right string) int {
 	return n
 }
 
+var versionNumber = regexp.MustCompile(`\d+(?:[.-]\d+)*`)
+
+// modelVersion is the first number a model name carries: the version that tells
+// gpt-5.4-mini from gpt-5.1-mini and deepseek-v4.1-flash from deepseek-v4-flash.
+// A dash between two numbers is the older spelling of the same version, so
+// claude-3-5-sonnet reads as 3.5. A release date is not a version, so it is
+// stripped first: deepseek-r1-0528 and deepseek-r1 are the same model, and leaving
+// the date in would read it as version 1.0528 and refuse the match. A name that
+// carries no number returns the empty string.
+func modelVersion(value string) string {
+	stripped := strings.ReplaceAll(versionNumber.FindString(strings.ToLower(stripDateSuffix(upstreamSlug(value)))), "-", ".")
+	return stripped
+}
+
+// sameModelVersion compares the version of a requested name with a listed one.
+// Two names without a version are both unversioned, which says nothing against
+// them; two names with different versions are different models.
+func sameModelVersion(wanted, upstreamID string) bool {
+	return modelVersion(wanted) == modelVersion(upstreamID)
+}
+
+// suggestionAddsOnlyDecorations reports whether a listed slug is the requested
+// model under another spelling: every word it adds is a decoration a gateway
+// appends (a release date, "latest", a reasoning effort), and every word of the
+// request that names the variant is still present. A candidate missing "mini" is
+// a different model, so dropping is refused as firmly as adding "chat" or
+// "vision" would be.
+func suggestionAddsOnlyDecorations(wanted, candidate map[string]struct{}) bool {
+	for token := range candidate {
+		if _, shared := wanted[token]; shared || isDecorationToken(token) {
+			continue
+		}
+		return false
+	}
+	for token := range wanted {
+		if isDecorationToken(token) {
+			continue
+		}
+		if _, present := candidate[token]; !present {
+			return false
+		}
+	}
+	return true
+}
+
+func isDecorationToken(token string) bool {
+	switch token {
+	case "latest", "none", "minimal", "low", "medium", "high", "xhigh", "thinking", "reasoning":
+		return true
+	}
+	// A release date is appended as a number: a month-day (1017), YYMMDD (260910),
+	// YYYYMMDD (20260910), or the number words of a dashed civil date
+	// (2024-11-20). The model version was compared separately, so a bare number
+	// left over here is a date.
+	if len(token) > 8 {
+		return false
+	}
+	for _, digit := range token {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // modelTokens splits a name into lowercase alphanumeric words.
 func modelTokens(value string) map[string]struct{} {
 	tokens := make(map[string]struct{})
@@ -503,6 +619,20 @@ func modelTokens(value string) map[string]struct{} {
 		tokens[word] = struct{}{}
 	}
 	return tokens
+}
+
+// resemblesName reports whether an upstream slug is close enough to a requested
+// name that a name-similarity rank would have offered it: they share a long
+// enough beginning and the listing is not far longer than the name. It answers
+// what kind of link this is, never whether the two are the same model.
+func resemblesName(target, upstreamID string) bool {
+	key := NormalizeModelKey(StripProviderPrefix(target))
+	slugKey := NormalizeModelKey(upstreamSlug(upstreamID))
+	if len(key) < 4 || slugKey == "" {
+		return false
+	}
+	prefix := commonPrefix(key, slugKey)
+	return prefix >= 4 && prefix*2 >= len(slugKey)
 }
 
 func tokenOverlap(left, right map[string]struct{}) float64 {

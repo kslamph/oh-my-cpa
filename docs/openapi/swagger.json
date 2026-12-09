@@ -3693,7 +3693,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Toggle the disabled state of a CPA credential auth file and return the updated state version.",
+        "description": "Set the disabled state of a uniquely resolved CPA credential. Disabling an auto-paused credential waits for CPA. Other writes may be accepted for later flush unless X-OMC-Sync is 1.",
         "consumes": [
           "application/json"
         ],
@@ -3713,6 +3713,12 @@
             "schema": {
               "$ref": "#/definitions/api.AuthFileStatusPatchRequestDTO"
             }
+          },
+          {
+            "type": "string",
+            "description": "Set to 1 to wait for CPA",
+            "name": "X-OMC-Sync",
+            "in": "header"
           }
         ],
         "responses": {
@@ -4116,7 +4122,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Return observed request counts and last-use timestamps grouped by client key fingerprint.",
+        "description": "Return observed request counts, last-use timestamps and per-bucket activity grouped by client key fingerprint.",
         "produces": [
           "application/json"
         ],
@@ -5623,7 +5629,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Return usage facts partitioned by bucket, client key, call point, model, provider, and credential.",
+        "description": "Return usage facts partitioned by bucket, client key, call point, model, provider, and credential. Measure cells sum across rows except peak_tps_milli (single-request generation throughput in millitokens/sec; divide by 1000 for tokens/sec), which merges with MAX and reflects newly recorded plus upgrade-retained events (0 when unmeasured).",
         "produces": [
           "application/json"
         ],
@@ -7476,6 +7482,12 @@
             "description": "Include raw API keys (audited fail-closed; refused in demo)",
             "name": "include_keys",
             "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "List one API connection per CPA configuration group",
+            "name": "connection",
+            "in": "query"
           }
         ],
         "responses": {
@@ -7511,7 +7523,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Add a new upstream AI provider entry to CPA configuration and save local display metadata.",
+        "description": "Add a new upstream AI provider entry to CPA configuration and save local display metadata. Submitted keys for a native config API-key family are stored as one CPA v8 configuration group, and `ids` names every created runtime credential position.",
         "consumes": [
           "application/json"
         ],
@@ -7548,6 +7560,161 @@
           },
           "401": {
             "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/providers/balances": {
+      "get": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Return the latest cached balance and usage-limit observations for enabled official DeepSeek and OpenCode Go providers and enabled OpenRouter providers with a stored management key (or a single named provider including disabled ones), without making outbound requests to those providers. Includes available Chinese holiday calendars for DeepSeek pricing windows.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Providers"
+        ],
+        "summary": "List cached official provider balances",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Optional provider ID to read cached balance for a single provider, including disabled connections",
+            "name": "provider_id",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "Return balance observations by CPA configuration group",
+            "name": "connection",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.ProviderBalancesResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/providers/balances/refresh": {
+      "post": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Query DeepSeek's balance API or OpenCode Go's usage API with a provider's API keys, or OpenRouter's credits API with its stored management key, for enabled stored providers or an unsaved draft in the editor. Disabled stored providers are skipped or refused unless include_disabled is true.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Providers"
+        ],
+        "summary": "Refresh official provider balances",
+        "parameters": [
+          {
+            "description": "Optional stored provider ID(s) or unsaved draft credentials",
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/api.RefreshProviderBalancesRequestDTO"
+            }
+          },
+          {
+            "type": "boolean",
+            "description": "Refresh stored balance observations by CPA configuration group",
+            "name": "connection",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.ProviderBalancesResponseDTO"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "404": {
+            "description": "Not Found",
             "schema": {
               "$ref": "#/definitions/api.ErrorResponseDTO"
             }
@@ -7744,6 +7911,12 @@
             "schema": {
               "$ref": "#/definitions/api.patchProviderStatusRequest"
             }
+          },
+          {
+            "type": "boolean",
+            "description": "Enable or disable all credentials in the CPA configuration group",
+            "name": "connection",
+            "in": "query"
           }
         ],
         "responses": {
@@ -7811,7 +7984,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Update an existing upstream AI provider entry by positional ID.",
+        "description": "Update an existing upstream AI provider entry by positional ID. With `connection=true`, edits or moves the entire CPA v8 configuration group anchored at `id`, preserving unedited per-key overrides and returning updated credential positions in `ids`.",
         "consumes": [
           "application/json"
         ],
@@ -7829,6 +8002,12 @@
             "name": "id",
             "in": "path",
             "required": true
+          },
+          {
+            "type": "boolean",
+            "description": "Edit or move the whole CPA configuration group",
+            "name": "connection",
+            "in": "query"
           },
           {
             "description": "Updated provider configuration",
@@ -7903,7 +8082,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Archive provider identity metadata and delete the configured provider entry by positional ID.",
+        "description": "Archive provider identity metadata and delete the configured provider entry by positional ID. With `connection=true`, deletes the entire CPA v8 configuration group and requires `expected_auth_indexes` to confirm every member credential.",
         "produces": [
           "application/json"
         ],
@@ -7918,6 +8097,30 @@
             "name": "id",
             "in": "path",
             "required": true
+          },
+          {
+            "type": "boolean",
+            "description": "Delete the whole CPA configuration group",
+            "name": "connection",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "Require this runtime credential at the given position",
+            "name": "expected_auth_index",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "Comma-separated or repeated credential membership tokens the connection was opened on; required when connection=true",
+            "name": "expected_auth_indexes",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "Require this upstream provider name when deleting an OpenAI-compatible connection",
+            "name": "expected_name",
+            "in": "query"
           }
         ],
         "responses": {
@@ -7997,6 +8200,12 @@
             "name": "id",
             "in": "path",
             "required": true
+          },
+          {
+            "type": "boolean",
+            "description": "Rename all member credentials of the CPA configuration group",
+            "name": "connection",
+            "in": "query"
           },
           {
             "description": "Provider display name and stale-index guard",
@@ -8972,6 +9181,903 @@
         }
       }
     },
+    "/v1/management/ranking/avatars/github/{user_id}": {
+      "get": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Proxy and cache the GitHub avatar the ranking service names for a seat, validated as a PNG, JPEG or GIF image.",
+        "produces": [
+          "image/png",
+          "image/jpeg",
+          "image/gif"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Fetch a seat's GitHub avatar",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Positive numeric GitHub user ID",
+            "name": "user_id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "GitHub avatar version",
+            "name": "v",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Avatar image",
+            "schema": {
+              "type": "file"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      },
+      "head": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Return headers and cache validator for the GitHub avatar the ranking service names for a seat.",
+        "produces": [
+          "image/png",
+          "image/jpeg",
+          "image/gif"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Check a seat's GitHub avatar headers",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Positive numeric GitHub user ID",
+            "name": "user_id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "GitHub avatar version",
+            "name": "v",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/avatars/{id}": {
+      "get": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Proxy and cache one validated ranking avatar image by its catalog ID.",
+        "produces": [
+          "image/webp"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Fetch one ranking avatar image",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Positive numeric avatar ID",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Avatar image",
+            "schema": {
+              "type": "file"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      },
+      "head": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Return headers and cache validator for one validated ranking avatar image.",
+        "produces": [
+          "image/webp"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Check ranking avatar image headers",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Positive numeric avatar ID",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/leaderboard": {
+      "get": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Proxy and cache a public leaderboard for any supported board (cost, usage, cache, success, ttft) and period (today, yesterday, week, month, year, all).",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Get public CPA Usage Ranking leaderboard",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Leaderboard type (cost|usage|cache|success|ttft)",
+            "name": "board",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "UTC period (today|yesterday|week|month|year|all)",
+            "name": "period",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
+            "description": "Bypass local short-TTL cache and revalidate upstream",
+            "name": "refresh",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingLeaderboardResponseDTO"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/preview": {
+      "get": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Return the exact anonymized per-model daily aggregate payload OMC prepares for the specified UTC day (today or yesterday) without uploading anything.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Preview anonymized UTC daily ranking snapshot",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "UTC day selector (today|yesterday|YYYY-MM-DD)",
+            "name": "day",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingPreviewResponseDTO"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/register/complete": {
+      "post": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Poll POST /v1/clients/register/complete for the pending registration request and activate participation once approved.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Complete GitHub OAuth ranking registration",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingCompleteRegistrationResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/register/pending": {
+      "delete": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Clear an in-progress GitHub OAuth registration attempt locally without discarding an existing seat or preserved credential.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Cancel pending ranking registration",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingStatusDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/register/start": {
+      "post": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Generate or reuse the encrypted writer credential, verify live CPA server_id, and start GitHub OAuth registration with the configured Ranking service.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Start GitHub OAuth ranking registration",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingStatusDTO"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/reset": {
+      "post": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Clear the locally stored encrypted writer credential, seat binding, and per-day sync cursors when paused, withdrawn, or mismatched. The deployment still determines the service URL.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Reset local ranking binding and credentials",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingStatusDTO"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/settings": {
+      "put": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Pause or resume background daily snapshot reporting.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Update CPA Usage Ranking settings",
+        "parameters": [
+          {
+            "description": "Ranking settings update",
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/api.RankingUpdateSettingsRequestDTO"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingStatusDTO"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/status": {
+      "get": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Return the current participation state, bound seat metadata, CPA server_id alignment, and UTC today/yesterday sync progress without exposing credentials.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Get CPA Usage Ranking status",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingStatusDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/sync": {
+      "post": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Trigger an immediate serialized UTC daily snapshot upload for yesterday and today (or a targeted UTC day), optionally resolving an explicit revision conflict or regression hold.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Synchronize ranking snapshots now",
+        "parameters": [
+          {
+            "description": "Optional sync options",
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/api.RankingSyncRequestDTO"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingSyncResponseDTO"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/ranking/withdraw": {
+      "post": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Call POST /v1/clients/withdraw to remove the entire seat from all public leaderboards while preserving the local credential for optional future rejoin.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "Withdraw from CPA Usage Ranking",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.RankingStatusDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
     "/v1/management/request-error-logs": {
       "get": {
         "security": [
@@ -9271,6 +10377,93 @@
           },
           "502": {
             "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          }
+        }
+      }
+    },
+    "/v1/management/routing/session-affinity": {
+      "delete": {
+        "security": [
+          {
+            "CookieAuth": []
+          }
+        ],
+        "description": "Release CPA sticky session-affinity bindings for one explicit session_id or for all sessions pinned to one credential (auth_index and/or name).",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "Routing"
+        ],
+        "summary": "Release session-affinity bindings",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Explicit session ID to unbind (mutually exclusive with auth_index/name)",
+            "name": "session_id",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "Target credential auth_index (mutually exclusive with session_id)",
+            "name": "auth_index",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "Target credential name (mutually exclusive with session_id)",
+            "name": "name",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "$ref": "#/definitions/api.SessionAffinityReleaseResponseDTO"
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "501": {
+            "description": "Not Implemented",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "schema": {
+              "$ref": "#/definitions/api.ErrorResponseDTO"
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
             "schema": {
               "$ref": "#/definitions/api.ErrorResponseDTO"
             }
@@ -12729,6 +13922,12 @@
             "required": true
           },
           {
+            "type": "string",
+            "description": "Optional provider layout revision required when updating a positional provider overlay",
+            "name": "expected_layout_revision",
+            "in": "query"
+          },
+          {
             "description": "Valid JSON value (object, array, string, number, boolean, or null) for the preference key",
             "name": "body",
             "in": "body",
@@ -13026,7 +14225,7 @@
             "CookieAuth": []
           }
         ],
-        "description": "Return current price, version history, token usage profile, and automatic match for a model.",
+        "description": "Return current price, version history, and automatic match for a model.",
         "produces": [
           "application/json"
         ],
@@ -15043,6 +16242,13 @@
     "api.ClientKeyUsageDTO": {
       "type": "object",
       "properties": {
+        "buckets": {
+          "description": "Buckets is the same traffic on the response's `bucket_ms` grid, ascending; only buckets\nthat served a request are sent, so an absent bucket is an idle one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.dashboardTrafficBucket"
+          }
+        },
         "failed": {
           "type": "integer"
         },
@@ -15063,6 +16269,10 @@
     "api.ClientKeyUsageResponseDTO": {
       "type": "object",
       "properties": {
+        "bucket_ms": {
+          "description": "BucketMS is the activity grid each key's buckets sit on; zero when the buckets could not be\nread, in which case every key's buckets are empty rather than claiming an idle window.",
+          "type": "integer"
+        },
         "usage": {
           "type": "array",
           "items": {
@@ -15199,6 +16409,9 @@
     "api.CredentialQuotaDetailResponseDTO": {
       "type": "object",
       "properties": {
+        "auto_pause": {
+          "$ref": "#/definitions/api.QuotaAutoPauseDTO"
+        },
         "history": {
           "type": "array",
           "items": {
@@ -15506,6 +16719,51 @@
         },
         "secret": {
           "type": "string"
+        }
+      }
+    },
+    "api.DeepSeekBalanceDTO": {
+      "type": "object",
+      "properties": {
+        "balances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.DeepSeekCurrencyBalanceDTO"
+          }
+        },
+        "is_available": {
+          "type": "boolean"
+        }
+      }
+    },
+    "api.DeepSeekCurrencyBalanceDTO": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "granted_balance": {
+          "type": "string"
+        },
+        "topped_up_balance": {
+          "type": "string"
+        },
+        "total_balance": {
+          "type": "string"
+        }
+      }
+    },
+    "api.DeepSeekHolidayYearDTO": {
+      "type": "object",
+      "properties": {
+        "off_days": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "year": {
+          "type": "integer"
         }
       }
     },
@@ -16318,6 +17576,48 @@
         }
       }
     },
+    "api.OpenCodeGoMeterDTO": {
+      "type": "object",
+      "properties": {
+        "is_limited": {
+          "type": "boolean"
+        },
+        "resets_at_ms": {
+          "type": "integer"
+        },
+        "used_percent": {
+          "type": "integer"
+        }
+      }
+    },
+    "api.OpenCodeGoUsageDTO": {
+      "type": "object",
+      "properties": {
+        "monthly": {
+          "$ref": "#/definitions/api.OpenCodeGoMeterDTO"
+        },
+        "rolling": {
+          "$ref": "#/definitions/api.OpenCodeGoMeterDTO"
+        },
+        "weekly": {
+          "$ref": "#/definitions/api.OpenCodeGoMeterDTO"
+        }
+      }
+    },
+    "api.OpenRouterCreditsDTO": {
+      "type": "object",
+      "properties": {
+        "remaining_credits": {
+          "type": "number"
+        },
+        "total_credits": {
+          "type": "number"
+        },
+        "total_usage": {
+          "type": "number"
+        }
+      }
+    },
     "api.PatchProviderStatusResponseDTO": {
       "type": "object",
       "properties": {
@@ -16830,9 +18130,6 @@
         "price": {
           "$ref": "#/definitions/api.pricingModelPriceDTO"
         },
-        "profile": {
-          "$ref": "#/definitions/repository.TokenProfile"
-        },
         "suggestions": {
           "type": "array",
           "items": {
@@ -16942,13 +18239,67 @@
         }
       }
     },
+    "api.ProviderBalanceItemDTO": {
+      "type": "object",
+      "properties": {
+        "base_url": {
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.ProviderKeyBalanceDTO"
+          }
+        },
+        "official_provider": {
+          "type": "string"
+        },
+        "provider_id": {
+          "type": "string"
+        }
+      }
+    },
+    "api.ProviderBalancesResponseDTO": {
+      "type": "object",
+      "properties": {
+        "deepseek_holidays": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.DeepSeekHolidayYearDTO"
+          }
+        },
+        "persist_error": {
+          "type": "string"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.ProviderBalanceItemDTO"
+          }
+        }
+      }
+    },
     "api.ProviderBehaviorDTO": {
       "type": "object",
       "properties": {
+        "allow_vertex_signatures": {
+          "description": "AllowVertexSignatures is gemini and interactions only: preserve Vertex AI\nbare-Tink thoughtSignature values on custom relays backed by Vertex AI.",
+          "type": "boolean"
+        },
         "alpha_search": {
           "type": "boolean"
         },
         "codex_cloaking": {
+          "type": "string"
+        },
+        "disable_image_generation": {
+          "description": "DisableImageGeneration is codex-only: overrides global\nmultimedia.disable-image-generation (\"inherit\", \"false\", \"true\", \"chat\", \"passthrough\").",
           "type": "string"
         },
         "interactions": {
@@ -17042,6 +18393,13 @@
             "type": "string"
           }
         },
+        "balance_key_configured": {
+          "description": "BalanceKeyConfigured reports a stored account key the provider's balance is read with\n(OpenRouter's management key). The key is write-only: a save sets or clears it, and a\nread reports only that it exists and, in the key-management projection, its mask.",
+          "type": "boolean"
+        },
+        "balance_key_mask": {
+          "type": "string"
+        },
         "base_url": {
           "type": "string"
         },
@@ -17052,6 +18410,13 @@
               "$ref": "#/definitions/api.ProviderBehaviorDTO"
             }
           ]
+        },
+        "connection_member_ids": {
+          "description": "ConnectionMemberIDs lists every runtime positional ID that belongs to this\nCPA configuration group when queried with connection=true.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "connection_pool": {
           "$ref": "#/definitions/api.ProviderConnectionPoolGroupDTO"
@@ -17081,6 +18446,13 @@
           "type": "array",
           "items": {
             "$ref": "#/definitions/api.ProviderKeyEntryDTO"
+          }
+        },
+        "membership_tokens": {
+          "description": "MembershipTokens carries one secret-free write-precondition identity per\nstored credential in order when queried with connection=true: the key's\nlive CPA runtime auth_index when present, or its keyed-HMAC stored-key\nfingerprint when CPA omits a live index (such as a disabled OpenAI-\ncompatible provider or an unindexed native key). Never populated with\narchived auth_indexes or plaintext secrets.",
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         },
         "model_entries": {
@@ -17126,6 +18498,38 @@
         }
       }
     },
+    "api.ProviderKeyBalanceDTO": {
+      "type": "object",
+      "properties": {
+        "deepseek": {
+          "$ref": "#/definitions/api.DeepSeekBalanceDTO"
+        },
+        "error": {
+          "type": "string"
+        },
+        "http_status": {
+          "type": "integer"
+        },
+        "key_index": {
+          "type": "integer"
+        },
+        "key_mask": {
+          "type": "string"
+        },
+        "observed_at_ms": {
+          "type": "integer"
+        },
+        "opencode_go": {
+          "$ref": "#/definitions/api.OpenCodeGoUsageDTO"
+        },
+        "openrouter": {
+          "$ref": "#/definitions/api.OpenRouterCreditsDTO"
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
     "api.ProviderKeyEntryDTO": {
       "type": "object",
       "properties": {
@@ -17134,6 +18538,10 @@
         },
         "connection_pool": {
           "$ref": "#/definitions/api.ProviderConnectionPoolSettingsDTO"
+        },
+        "disable_image_generation": {
+          "description": "DisableImageGeneration is codex-only: stored per-key override (\"inherit\",\n\"false\", \"true\", \"chat\", \"passthrough\"). Omitted for non-Codex families or\nruntime-only fallback reads where stored key ownership is unavailable.",
+          "type": "string"
         },
         "effective_connection_pool": {
           "$ref": "#/definitions/api.ProviderConnectionPoolSettingsDTO"
@@ -17312,6 +18720,12 @@
         "expected_auth_index": {
           "type": "string"
         },
+        "expected_auth_indexes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "expected_name": {
           "type": "string"
         },
@@ -17331,6 +18745,32 @@
         },
         "status": {
           "type": "string"
+        }
+      }
+    },
+    "api.QuotaAutoPauseDTO": {
+      "type": "object",
+      "properties": {
+        "is_active": {
+          "type": "boolean"
+        },
+        "paused_at_ms": {
+          "type": "integer"
+        },
+        "reason_window": {
+          "type": "string"
+        },
+        "recover_at_ms": {
+          "type": "integer"
+        },
+        "reset_at_ms": {
+          "type": "integer"
+        },
+        "threshold_percent": {
+          "type": "integer"
+        },
+        "used_percent": {
+          "type": "number"
         }
       }
     },
@@ -17374,6 +18814,9 @@
         "auth_index": {
           "type": "string"
         },
+        "auto_pause": {
+          "$ref": "#/definitions/api.QuotaAutoPauseDTO"
+        },
         "capabilities": {
           "$ref": "#/definitions/quota.QuotaCapabilities"
         },
@@ -17382,6 +18825,13 @@
         },
         "error": {
           "type": "string"
+        },
+        "exhausted_pools": {
+          "description": "ExhaustedPools lists independent quota pools at 0% while at least one\nother pool still has remaining capacity.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "last_refresh": {
           "$ref": "#/definitions/api.QuotaRefreshAttemptDTO"
@@ -17591,6 +19041,315 @@
         }
       }
     },
+    "api.RankingCompleteRegistrationResponseDTO": {
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "boolean"
+        },
+        "error_code": {
+          "type": "string"
+        },
+        "error_message": {
+          "type": "string"
+        },
+        "outcome": {
+          "description": "pending | completed | denied | expired | disabled | withdrawn | closed | seat_limit | error",
+          "type": "string"
+        },
+        "retry_after_seconds": {
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/definitions/ranking.Status"
+        }
+      }
+    },
+    "api.RankingLeaderboardEntryDTO": {
+      "type": "object",
+      "properties": {
+        "avatar_id": {
+          "type": "string"
+        },
+        "avatar_url": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "metric": {
+          "description": "Metric is the board's reading as a decimal string: USD on cost, tokens on usage, a percent\non cache, points on success and milliseconds on ttft.",
+          "type": "string"
+        },
+        "rank": {
+          "type": "integer"
+        },
+        "reporting_clients": {
+          "description": "ReportingClients are the public slugs of the management panels reporting for the seat.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "api.RankingLeaderboardResponseDTO": {
+      "type": "object",
+      "properties": {
+        "board": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.RankingLeaderboardEntryDTO"
+          }
+        },
+        "generated_at": {
+          "type": "string"
+        },
+        "my_client_id": {
+          "type": "string"
+        },
+        "my_entry": {
+          "$ref": "#/definitions/api.RankingLeaderboardEntryDTO"
+        },
+        "period": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string"
+        },
+        "total_entries": {
+          "type": "integer"
+        }
+      }
+    },
+    "api.RankingPreviewResponseDTO": {
+      "type": "object",
+      "properties": {
+        "dropped_models": {
+          "type": "integer"
+        },
+        "has_ingest_gap": {
+          "type": "boolean"
+        },
+        "is_detail_retained": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ranking.ReportItem"
+          }
+        },
+        "model_count": {
+          "type": "integer"
+        },
+        "pending_inbox_count": {
+          "type": "integer"
+        },
+        "reporting_client": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "string"
+        },
+        "total_requests": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "utc_day": {
+          "type": "string"
+        }
+      }
+    },
+    "api.RankingStatusDTO": {
+      "type": "object",
+      "properties": {
+        "avatar_id": {
+          "type": "string"
+        },
+        "avatar_url": {
+          "type": "string"
+        },
+        "bound_server_id": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "config_revision": {
+          "type": "integer"
+        },
+        "cpa_server_id": {
+          "type": "string"
+        },
+        "cpa_server_id_checked": {
+          "type": "boolean"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "has_credential": {
+          "type": "boolean"
+        },
+        "is_default_service": {
+          "type": "boolean"
+        },
+        "is_demo": {
+          "type": "boolean"
+        },
+        "last_error_at_ms": {
+          "type": "integer"
+        },
+        "last_error_code": {
+          "type": "string"
+        },
+        "last_error_message": {
+          "type": "string"
+        },
+        "last_sync_at_ms": {
+          "type": "integer"
+        },
+        "participation_state": {
+          "type": "string"
+        },
+        "pending_oauth": {
+          "$ref": "#/definitions/ranking.PendingOAuthStatus"
+        },
+        "reporting_enabled": {
+          "type": "boolean"
+        },
+        "server_id_matched": {
+          "type": "boolean"
+        },
+        "service_url": {
+          "type": "string"
+        },
+        "today": {
+          "$ref": "#/definitions/ranking.DaySyncStatus"
+        },
+        "usage_ingest_active": {
+          "type": "boolean"
+        },
+        "yesterday": {
+          "$ref": "#/definitions/ranking.DaySyncStatus"
+        }
+      }
+    },
+    "api.RankingSyncRequestDTO": {
+      "type": "object",
+      "properties": {
+        "force_conflict_override": {
+          "type": "boolean"
+        },
+        "target_day": {
+          "type": "string"
+        }
+      }
+    },
+    "api.RankingSyncResponseDTO": {
+      "type": "object",
+      "properties": {
+        "failed_days": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "skipped_days": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "$ref": "#/definitions/ranking.Status"
+        },
+        "synced_days": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "api.RankingUpdateSettingsRequestDTO": {
+      "type": "object",
+      "properties": {
+        "config_revision": {
+          "type": "integer"
+        },
+        "reporting_enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "api.RefreshProviderBalanceKeyInputDTO": {
+      "type": "object",
+      "properties": {
+        "api_key": {
+          "type": "string"
+        },
+        "key_index": {
+          "type": "integer"
+        },
+        "proxy_url": {
+          "type": "string"
+        }
+      }
+    },
+    "api.RefreshProviderBalancesRequestDTO": {
+      "type": "object",
+      "properties": {
+        "api_key": {
+          "type": "string"
+        },
+        "balance_key": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "include_disabled": {
+          "description": "IncludeDisabled permits querying a disabled stored provider, used for manual checks inside the editor drawer.",
+          "type": "boolean"
+        },
+        "key_index": {
+          "type": "integer"
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/api.RefreshProviderBalanceKeyInputDTO"
+          }
+        },
+        "provider_id": {
+          "type": "string"
+        },
+        "provider_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "proxy_url": {
+          "type": "string"
+        }
+      }
+    },
     "api.RequestErrorLogsResponseDTO": {
       "type": "object",
       "properties": {
@@ -17767,6 +19526,9 @@
     "api.SafeProviderStatusDTO": {
       "type": "object",
       "properties": {
+        "auth_index": {
+          "type": "string"
+        },
         "disabled": {
           "type": "boolean"
         },
@@ -17786,6 +19548,10 @@
         },
         "connection_pool": {
           "type": "object"
+        },
+        "disable_image_generation": {
+          "description": "DisableImageGeneration is codex-only: per-key override for\ndisable-image-generation (\"inherit\", \"false\", \"true\", \"chat\", \"passthrough\").\nOmit to keep the stored per-key override untouched.",
+          "type": "string"
         },
         "proxy_url": {
           "type": "string"
@@ -17830,6 +19596,10 @@
         "api_key": {
           "type": "string"
         },
+        "balance_key": {
+          "description": "BalanceKey is the account key the provider's balance is read with (OpenRouter's\nmanagement key), stored sealed by Oh My CPA and never written to CPA. It is\nwrite-only: nil keeps the stored key, a present empty string removes it.",
+          "type": "string"
+        },
         "base_url": {
           "type": "string"
         },
@@ -17852,6 +19622,12 @@
         },
         "expected_auth_index": {
           "type": "string"
+        },
+        "expected_auth_indexes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "expected_name": {
           "type": "string"
@@ -17936,6 +19712,32 @@
         },
         "started_at_ms": {
           "type": "integer"
+        }
+      }
+    },
+    "api.SessionAffinityReleaseResponseDTO": {
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "auth_index": {
+          "type": "string"
+        },
+        "cache_removed": {
+          "type": "integer"
+        },
+        "lcp_removed": {
+          "type": "integer"
+        },
+        "removed": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
         }
       }
     },
@@ -19841,6 +21643,9 @@
         "model_substituted": {
           "type": "boolean"
         },
+        "plugin_usage": {
+          "$ref": "#/definitions/api.pluginUsageResponse"
+        },
         "price_version_id": {
           "type": "integer"
         },
@@ -21263,6 +23068,7 @@
           }
         },
         "columns": {
+          "description": "Columns names each cell of Rows and PreviousRows. All measure columns sum across rows except\npeak_tps_milli (millitokens/sec, divide by 1000 for tokens/sec), which merges with MAX and is\n0 when unmeasured (historical rows pruned before upgrade cannot be backfilled).",
           "type": "array",
           "items": {
             "type": "string"
@@ -21600,6 +23406,10 @@
         "oauth_provider": {
           "type": "string"
         },
+        "organization_type": {
+          "description": "Known Claude organization type from CPA's credential snapshot.",
+          "type": "string"
+        },
         "priority": {
           "type": "integer"
         },
@@ -21611,6 +23421,10 @@
         },
         "quota": {
           "$ref": "#/definitions/api.managementQuotaObservation"
+        },
+        "rate_limit_tier": {
+          "description": "Known Claude rate-limit tier from CPA's credential snapshot.",
+          "type": "string"
         },
         "recent_requests": {
           "type": "array",
@@ -22312,8 +24126,13 @@
           "type": "boolean"
         },
         "expected_auth_index": {
-          "description": "ExpectedAuthIndex and ExpectedName are optional preconditions. Providers\nare addressed positionally, and the client now retries a transient failure,\nso between two attempts another session could delete a provider and shift\nevery later index. Without a precondition that retry would toggle a\ndifferent provider than the operator clicked, silently. When either is\nsupplied it must still match the entry at that index, or the write is\nrefused with a conflict instead of touching the wrong row.\n\nThey are optional rather than required so an older client keeps working;\nthe browser always sends whichever of the two its row carries.",
           "type": "string"
+        },
+        "expected_auth_indexes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "expected_name": {
           "type": "string"
@@ -22367,6 +24186,23 @@
         },
         "user_agent": {
           "type": "string"
+        }
+      }
+    },
+    "api.pluginUsageResponse": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "plugin_id": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
         }
       }
     },
@@ -22441,6 +24277,12 @@
         "completion_price_per_1m": {
           "type": "number"
         },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
+        },
         "match_kind": {
           "type": "string"
         },
@@ -22449,6 +24291,10 @@
         },
         "model": {
           "type": "string"
+        },
+        "pin_unverified": {
+          "description": "PinUnverified marks a linked price that only name resemblance connects to its\npin: no configured name of the model resolves in the catalog, so nothing\nconfirms the link.",
+          "type": "boolean"
         },
         "price_multiplier": {
           "type": "number"
@@ -22493,6 +24339,12 @@
         },
         "completion_price_per_1m": {
           "type": "number"
+        },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
         },
         "match_kind": {
           "type": "string"
@@ -22712,6 +24564,12 @@
         "context_length": {
           "type": "integer"
         },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
+        },
         "id": {
           "type": "string"
         },
@@ -22757,6 +24615,12 @@
         },
         "completion_price_per_1m": {
           "type": "number"
+        },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
         },
         "match_kind": {
           "type": "string"
@@ -23589,6 +25453,9 @@
         "model_substituted": {
           "type": "boolean"
         },
+        "plugin_usage": {
+          "$ref": "#/definitions/api.pluginUsageResponse"
+        },
         "price_version_id": {
           "type": "integer"
         },
@@ -24385,6 +26252,13 @@
         "error": {
           "type": "string"
         },
+        "exhausted_pools": {
+          "description": "ExhaustedPools lists independent quota pools at 0% while at least one\nother pool still has remaining capacity.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "model_cooldowns": {
           "type": "array",
           "items": {
@@ -24507,6 +26381,10 @@
     "quota.QuotaCapabilities": {
       "type": "object",
       "properties": {
+        "auto_pause_supported": {
+          "description": "AutoPauseSupported reports that this credential's windows gate the whole\nschedule -- one account-wide 5-hour or weekly window, not a pool per model\ngroup -- so pausing on a threshold cannot strand capacity it still serves.",
+          "type": "boolean"
+        },
         "clear_cooldown_supported": {
           "type": "boolean"
         },
@@ -24738,6 +26616,10 @@
         "id": {
           "type": "string"
         },
+        "is_display_only": {
+          "description": "IsDisplayOnly marks a breakdown or other bucket that does not decide credential availability.",
+          "type": "boolean"
+        },
         "kind": {
           "description": "\"five_hour\", \"weekly\", \"daily\", \"monthly\", \"model_scoped\", \"credit_usage\", \"custom\"",
           "type": "string"
@@ -24756,6 +26638,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "observed_at_ms": {
+          "description": "ObservedAtMS records when this specific window was last observed when a\nsnapshot merges partial live headers with carried prior windows. Nil means\nthe window was observed at its enclosing snapshot's ObservedAtMS.",
+          "type": "integer"
         },
         "period_hours": {
           "type": "number"
@@ -24850,6 +26736,209 @@
         },
         "tokens": {
           "type": "integer"
+        }
+      }
+    },
+    "ranking.DaySyncStatus": {
+      "type": "object",
+      "properties": {
+        "committed_at_ms": {
+          "type": "integer"
+        },
+        "committed_models": {
+          "type": "integer"
+        },
+        "committed_requests": {
+          "type": "integer"
+        },
+        "committed_revision": {
+          "type": "integer"
+        },
+        "committed_tokens": {
+          "type": "integer"
+        },
+        "consecutive_failures": {
+          "type": "integer"
+        },
+        "has_ingest_gap": {
+          "type": "boolean"
+        },
+        "has_pending": {
+          "type": "boolean"
+        },
+        "last_attempt_at_ms": {
+          "type": "integer"
+        },
+        "last_error_code": {
+          "type": "string"
+        },
+        "last_error_message": {
+          "type": "string"
+        },
+        "local_models": {
+          "type": "integer"
+        },
+        "local_requests": {
+          "type": "integer"
+        },
+        "local_source": {
+          "type": "string"
+        },
+        "local_tokens": {
+          "type": "integer"
+        },
+        "next_retry_at_ms": {
+          "type": "integer"
+        },
+        "pending_inbox_count": {
+          "type": "integer"
+        },
+        "pending_revision": {
+          "type": "integer"
+        },
+        "remote_conflict_revision": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        },
+        "utc_day": {
+          "type": "string"
+        }
+      }
+    },
+    "ranking.PendingOAuthStatus": {
+      "type": "object",
+      "properties": {
+        "authorize_url": {
+          "type": "string"
+        },
+        "expires_at_ms": {
+          "type": "integer"
+        },
+        "is_expired": {
+          "type": "boolean"
+        },
+        "started_at_ms": {
+          "type": "integer"
+        }
+      }
+    },
+    "ranking.ReportItem": {
+      "type": "object",
+      "properties": {
+        "cache_read_tokens": {
+          "type": "string"
+        },
+        "cache_write_tokens": {
+          "type": "string"
+        },
+        "input_tokens": {
+          "type": "string"
+        },
+        "latency_avg_ms": {
+          "type": "number"
+        },
+        "latency_samples": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "output_tokens": {
+          "type": "string"
+        },
+        "reasoning_tokens": {
+          "type": "string"
+        },
+        "request_count": {
+          "type": "string"
+        },
+        "success_count": {
+          "type": "string"
+        },
+        "total_tokens": {
+          "type": "string"
+        },
+        "ttft_avg_ms": {
+          "type": "number"
+        },
+        "ttft_samples": {
+          "type": "string"
+        }
+      }
+    },
+    "ranking.Status": {
+      "type": "object",
+      "properties": {
+        "avatar_id": {
+          "type": "string"
+        },
+        "avatar_url": {
+          "type": "string"
+        },
+        "bound_server_id": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "config_revision": {
+          "type": "integer"
+        },
+        "cpa_server_id": {
+          "type": "string"
+        },
+        "cpa_server_id_checked": {
+          "type": "boolean"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "has_credential": {
+          "type": "boolean"
+        },
+        "is_default_service": {
+          "type": "boolean"
+        },
+        "is_demo": {
+          "type": "boolean"
+        },
+        "last_error_at_ms": {
+          "type": "integer"
+        },
+        "last_error_code": {
+          "type": "string"
+        },
+        "last_error_message": {
+          "type": "string"
+        },
+        "last_sync_at_ms": {
+          "type": "integer"
+        },
+        "participation_state": {
+          "type": "string"
+        },
+        "pending_oauth": {
+          "$ref": "#/definitions/ranking.PendingOAuthStatus"
+        },
+        "reporting_enabled": {
+          "type": "boolean"
+        },
+        "server_id_matched": {
+          "type": "boolean"
+        },
+        "service_url": {
+          "type": "string"
+        },
+        "today": {
+          "$ref": "#/definitions/ranking.DaySyncStatus"
+        },
+        "usage_ingest_active": {
+          "type": "boolean"
+        },
+        "yesterday": {
+          "$ref": "#/definitions/ranking.DaySyncStatus"
         }
       }
     },
@@ -25156,30 +27245,6 @@
         }
       }
     },
-    "repository.TokenProfile": {
-      "type": "object",
-      "properties": {
-        "cache_read": {
-          "type": "integer"
-        },
-        "cache_write": {
-          "type": "integer"
-        },
-        "input": {
-          "type": "integer"
-        },
-        "max_input": {
-          "description": "MaxInput is the largest prompt sampled, which tells the editor whether a\nlong-context tier is ever reached.",
-          "type": "integer"
-        },
-        "output": {
-          "type": "integer"
-        },
-        "samples": {
-          "type": "integer"
-        }
-      }
-    },
     "repository.UsageFacetValue": {
       "type": "object",
       "properties": {
@@ -25284,6 +27349,12 @@
         },
         "completion_price_per_1m": {
           "type": "number"
+        },
+        "endpoint_provider": {
+          "type": "string"
+        },
+        "endpoint_tag": {
+          "type": "string"
         },
         "match_kind": {
           "type": "string"

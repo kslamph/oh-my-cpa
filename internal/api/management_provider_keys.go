@@ -61,6 +61,19 @@ func editedConfigProviderKeys(req SaveProviderRequest, original management.Confi
 		if err := policy.applyToConfigKey(&entry, req.DisableCooling); err != nil {
 			return nil, err
 		}
+		if item.DisableImageGeneration != "" && policy.capabilities.hasDisableImageGeneration {
+			if item.DisableImageGeneration == providerOverrideInherit {
+				if policy.behavior == nil || policy.behavior.DisableImageGeneration == "" {
+					if groupDefaults, hasGroup, err := original.StoredGroupDefaults(); err == nil && hasGroup {
+						entry.DisableImageGeneration = groupDefaults.DisableImageGeneration
+					} else {
+						entry.DisableImageGeneration = nil
+					}
+				}
+			} else {
+				entry.DisableImageGeneration, _ = parseDisableImageGenerationOverride(item.DisableImageGeneration)
+			}
+		}
 		keys = append(keys, entry)
 	}
 	if len(keys) == 0 {
@@ -71,17 +84,21 @@ func editedConfigProviderKeys(req SaveProviderRequest, original management.Confi
 
 // Refuse collisions before CPA normalizes its runtime list, otherwise a save
 // could report positional ids for credentials CPA silently deduplicated.
-func verifyConfigProviderKeys(existing, submitted []management.ConfigAPIKey, editedIndex int) error {
+// Comparing resolved family endpoints keeps an implicit family default from
+// acting as a wildcard against a distinct relay URL while still rejecting
+// collisions between implicit and explicit spellings of the official endpoint.
+func verifyConfigProviderKeys(family management.ConfigKeyFamily, existing, submitted []management.ConfigAPIKey, editedIndex int) error {
 	for index, entry := range existing {
 		if index == editedIndex {
 			continue
 		}
+		storedEndpoint := management.CanonicalFamilyEndpoint(family, entry.BaseURL)
 		for _, key := range submitted {
 			if strings.TrimSpace(entry.APIKey) != strings.TrimSpace(key.APIKey) {
 				continue
 			}
-			storedURL, newURL := strings.TrimSpace(entry.BaseURL), strings.TrimSpace(key.BaseURL)
-			if storedURL == "" || newURL == "" || storedURL == newURL {
+			newEndpoint := management.CanonicalFamilyEndpoint(family, key.BaseURL)
+			if storedEndpoint == newEndpoint {
 				return newProviderWriteErrorWithCode(http.StatusConflict, "this provider credential already exists", providerCredentialExistsCode)
 			}
 		}

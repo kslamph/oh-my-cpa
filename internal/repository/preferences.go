@@ -16,22 +16,45 @@ const (
 	PreferenceDashboardRange = "dashboard_range"
 	// PreferenceInsightsRange is the Insights page's window, kept apart from the
 	// dashboard's: the two pages answer different questions over different spans.
-	PreferenceInsightsRange       = "insights_range"
-	PreferenceLogFilters          = "log_filters"
-	PreferenceProviderIcons       = "provider_icons"
-	PreferenceModelIcons          = "model_icons"
-	PreferenceProviderNames       = "provider_names"
-	PreferenceProviderWebsites    = "provider_websites"
-	PreferenceProviderTestModels  = "provider_test_models"
-	PreferenceUsageEventsView     = "usage_events_view"
-	PreferenceUsageEventsColumns  = "usage_events_columns"
-	PreferenceOAuthManagementView = "oauth_management_view_v1"
+	PreferenceInsightsRange      = "insights_range"
+	PreferenceLogFilters         = "log_filters"
+	PreferenceProviderIcons      = "provider_icons"
+	PreferenceModelIcons         = "model_icons"
+	PreferenceProviderNames      = "provider_names"
+	PreferenceProviderWebsites   = "provider_websites"
+	PreferenceProviderTestModels = "provider_test_models"
+	PreferenceProviderBalances   = "omc_provider_balances"
+	// PreferenceProviderBalanceKeys holds, per positional provider id, the account key a
+	// provider's balance is read with (OpenRouter's management key). Values are sealed with
+	// the instance cipher; the key is never on the preferences API's allowlist.
+	PreferenceProviderBalanceKeys = "provider_balance_keys"
+	// PreferencePendingProviderRemaps stores uncommitted local metadata remap intents after
+	// CPA accepts a provider write whose post-write readback was unavailable or lagged.
+	// Credentials are matched only by keyed-HMAC fingerprints, never plaintext keys; this key
+	// is never on the preferences API's allowlist.
+	PreferencePendingProviderRemaps = "omc_pending_provider_remaps"
+	// PreferenceProviderLayoutRevision holds a monotonic decimal counter bumped atomically in
+	// SQLite whenever a provider create, resize, move, or delete changes positional provider
+	// IDs, so stale positional preference PUTs can be rejected under the provider write gate.
+	PreferenceProviderLayoutRevision = "omc_provider_layout_revision"
+	PreferenceUsageEventsView        = "usage_events_view"
+	PreferenceUsageEventsColumns     = "usage_events_columns"
+	PreferenceOAuthManagementView    = "oauth_management_view_v1"
 
-	// PreferenceProviderOrder is the AI providers list's display order: each provider's positional
+	// PreferenceProviderOrder is the API Connections list's display order: each provider's positional
 	// id mapped to a rank, as a decimal string so it shares the names', websites' and icons' shape
 	// and is re-keyed with them when a delete moves later entries down. It is presentation only;
 	// which provider serves a request is the routing arrangement's business, never this order.
 	PreferenceProviderOrder = "provider_order"
+
+	// PreferenceProviderListView is the API Connections list's stored view: the order it is drawn in,
+	// the custom order above or CPA's routing priority. It only reads priority; it never writes it.
+	PreferenceProviderListView = "provider_list_view"
+
+	// PreferenceProviderBalancePins is which credential each API connection's balance tag reports,
+	// as its positional id mapped to a key index. A connection it does not name shows the tag's
+	// automatic choice, so a replaced or removed key needs no rewrite.
+	PreferenceProviderBalancePins = "provider_balance_pins"
 
 	// PreferenceCredentialOrder is the OAuth list's display order: each provider section mapped
 	// to its credential file names in the order the operator arranged them. A credential the
@@ -76,6 +99,7 @@ const (
 	PreferenceTokenStyle          = "omc_token_style"
 	PreferenceTpsCalculationMode  = "omc_tps_calculation_mode"
 	PreferenceModelView           = "omc_models_view"
+	PreferenceHeatmapView         = "omc_heatmap_view"
 	PreferenceRequestModelIcons   = "omc_request_model_icons"
 	PreferenceDashboardComparison = "omc_dashboard_comparison"
 	PreferenceTheme               = "omc_theme"
@@ -91,6 +115,10 @@ const (
 	// own order, so a release that adds a group or an entry needs no rewrite of what is stored.
 	PreferenceNavOrder = "omc_nav_order"
 
+	// PreferenceNavFolded is the console rail's folded groups, as an array of group keys. A folded
+	// group shows only its heading; an absent document leaves the console's own default folds.
+	PreferenceNavFolded = "omc_nav_folded"
+
 	// PreferenceDashboardOrder is the display order of the dashboard's own lists: each list's name
 	// mapped to its row keys in the order the operator dragged them into. A row the document does
 	// not name follows the named ones in the list's own order, so new rows need no rewrite, and a
@@ -102,6 +130,11 @@ const (
 	// PreferenceSidebarCollapsed remembers the desktop rail independently of the transient phone drawer.
 	PreferenceSidebarCollapsed = "omc_sidebar_collapsed"
 
+	// PreferenceSidebarWidth is the width in pixels the operator dragged the expanded desktop rail
+	// to. The console pulls it into the rail's own range when it draws, so a later release that
+	// changes the range needs no rewrite.
+	PreferenceSidebarWidth = "omc_sidebar_width"
+
 	// PreferenceDrawerWidths maps a side panel's width key to the width in pixels the operator
 	// dragged it to. It records the width asked for; the console clamps it to the window when it
 	// draws the panel, so a narrower window does not overwrite a wide monitor's choice.
@@ -112,10 +145,11 @@ const (
 	// adds is missing from an older document, and the console places and shows it by default.
 	PreferenceDashboardLayout = "omc_dashboard_layout"
 
-	// PreferenceFonts maps a typographic role - `ui` for the interface, `mono` for code
-	// and figures - to a built-in typeface or an installed family (`font:<id>`). A role
-	// left out uses the console's default. References to installed families are checked
-	// on write, and deleting a family clears the roles that used it.
+	// PreferenceFonts maps a typographic role - `ui` for the interface, `mono` for every
+	// data value - to a built-in typeface or a library family (`font:<id>`), the choices
+	// every device can draw. A family on one reader's device is kept by that browser alone.
+	// A role left out uses the console's default. References to library families are
+	// checked on write, and deleting a family clears the roles that used it.
 	PreferenceFonts = "omc_fonts"
 
 	// PreferencePlaygroundSession persists the single latest playground session:
@@ -141,6 +175,10 @@ const (
 	// credentials are read, made from the console that shows the readings.
 	PreferenceQuotaAutoRefresh = "omc_quota_auto_refresh"
 
+	// PreferenceQuotaAutoPause stores the proactive quota threshold auto-pause policy and
+	// per-credential overrides (global and per-auth_index 5h / weekly max used percent).
+	PreferenceQuotaAutoPause = "omc_quota_auto_pause"
+
 	// PreferenceUpdateCheck is the deployment-wide scheduled update check intervals for
 	// OMC/CPA releases and the plugin store. The background refresh scheduler reads it on
 	// every wake/tick so changes in OMC Settings take effect without a restart.
@@ -150,7 +188,7 @@ const (
 	// interval in hours (0 disables scheduled refreshes while keeping manual refresh working).
 	PreferenceExchangeRateRefresh = "omc_exchange_rate_refresh"
 
-	// PreferenceOMCPluginSource is whether Oh My CPA's own plugin registry is listed in
+	// PreferenceOMCPluginSource is whether the OMC-Community plugin registry is listed in
 	// the plugin store. The server reads it: the store reconciles CPA's
 	// `plugins.store-sources` with it, which is what keeps the registry present without
 	// anyone configuring it and removes it when the operator switches it off. A

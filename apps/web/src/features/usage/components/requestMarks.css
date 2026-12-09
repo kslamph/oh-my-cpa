@@ -1,0 +1,111 @@
+/* Numeric timing readouts ask for one stop-to-stop mix, the way the cache-rate badge asks for its
+   own (theme/twoStopMix.ts). The stops arrive as custom properties from the caller, so this rule
+   names no colour; a reading with no measurement passes none and keeps the ink it inherited. */
+.req-timing-value {
+  color: color-mix(in oklch, var(--duration-from) var(--duration-from-share), var(--duration-to));
+}
+
+/* A filter option led by the mark its rows carry. The label keeps the truncation; the mark never
+   shrinks, so a long model name cannot squeeze the picture that identifies it. */
+.req-facet-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.req-facet-option-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+.req-facet-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The compact status marker used by the verdict filter controls. It shares the
+   Result column's dot vocabulary and its success/danger tokens, so an
+   outcome is legible the same way in the filter and in the rows it filters.
+   Only the verdicts carry one; the all-requests segment is labelled in words. */
+.req-result-marker {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.req-result-marker.is-success {
+  color: var(--success);
+}
+.req-result-marker.is-failed {
+  color: var(--danger);
+}
+.req-result-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.req-model-mark {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+/* A mark is an icon in the badge's own box, so a row of them reads as one strip. */
+.req-mode-mark,
+.req-non-stream-icon,
+.req-websocket-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-caption);
+  cursor: help;
+  flex-shrink: 0;
+}
+/* The fast lane is the accent, not amber: lightning is conventionally yellow, but
+   amber is this console's warning hue and a request served quickly is not one. */
+.req-fast-icon {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.req-fast-icon svg {
+  fill: currentColor;
+}
+.req-non-stream-icon,
+.req-websocket-icon {
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  color: var(--muted);
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.req-non-stream-icon:hover,
+.req-websocket-icon:hover {
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  color: var(--fg);
+}
+.request-served-model {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-family: var(--font-mono);
+}
+.request-failure-tooltip {
+  width: min(440px, calc(100vw - 32px));
+}
+/* The panel hangs a few pixels off its pill, and a pointer crossing that gap is
+   over neither. The bridge extends the panel's own hit area across it, so the
+   way from the pill to the copy button never leaves the popup. */
+.request-failure-tooltip::before {
+  content: '';
+  position: absolute;
+  inset: -12px 0;
+  z-index: -1;
+}

@@ -10,8 +10,12 @@ import (
 
 type SaveProviderKeyEntry struct {
 	ConnectionPool json.RawMessage `json:"connection_pool,omitempty"`
-	APIKey         string          `json:"api_key,omitempty"`
-	ProxyURL       string          `json:"proxy_url,omitempty"`
+	// DisableImageGeneration is codex-only: per-key override for
+	// disable-image-generation ("inherit", "false", "true", "chat", "passthrough").
+	// Omit to keep the stored per-key override untouched.
+	DisableImageGeneration string `json:"disable_image_generation,omitempty"`
+	APIKey                 string `json:"api_key,omitempty"`
+	ProxyURL               string `json:"proxy_url,omitempty"`
 	// SourceIndex names the row this draft was opened from. It keeps a rotated
 	// key tied to its stored settings without sending the old credential back.
 	SourceIndex *int `json:"source_index,omitempty"`
@@ -29,21 +33,23 @@ type SaveProviderModelEntry struct {
 }
 
 type SaveProviderRequest struct {
-	ConnectionPool    json.RawMessage          `json:"connection_pool,omitempty"`
-	Family            string                   `json:"family"`
-	ExpectedAuthIndex string                   `json:"expected_auth_index,omitempty"`
-	ExpectedName      string                   `json:"expected_name,omitempty"`
-	Name              string                   `json:"name"`
-	BaseURL           string                   `json:"base_url"`
-	Prefix            string                   `json:"prefix,omitempty"`
-	Priority          *int                     `json:"priority,omitempty"`
-	DisableCooling    bool                     `json:"disable_cooling"`
-	APIKey            string                   `json:"api_key,omitempty"`
-	Keys              []SaveProviderKeyEntry   `json:"keys,omitempty"`
-	Models            []string                 `json:"models,omitempty"`
-	ModelEntries      []SaveProviderModelEntry `json:"model_entries,omitempty"`
-	Headers           map[string]string        `json:"headers,omitempty"`
-	Disabled          bool                     `json:"disabled"`
+	isConnection        bool
+	ConnectionPool      json.RawMessage          `json:"connection_pool,omitempty"`
+	Family              string                   `json:"family"`
+	ExpectedAuthIndex   string                   `json:"expected_auth_index,omitempty"`
+	ExpectedAuthIndexes []string                 `json:"expected_auth_indexes,omitempty"`
+	ExpectedName        string                   `json:"expected_name,omitempty"`
+	Name                string                   `json:"name"`
+	BaseURL             string                   `json:"base_url"`
+	Prefix              string                   `json:"prefix,omitempty"`
+	Priority            *int                     `json:"priority,omitempty"`
+	DisableCooling      bool                     `json:"disable_cooling"`
+	APIKey              string                   `json:"api_key,omitempty"`
+	Keys                []SaveProviderKeyEntry   `json:"keys,omitempty"`
+	Models              []string                 `json:"models,omitempty"`
+	ModelEntries        []SaveProviderModelEntry `json:"model_entries,omitempty"`
+	Headers             map[string]string        `json:"headers,omitempty"`
+	Disabled            bool                     `json:"disabled"`
 	// RuntimePolicy, when present, is authoritative for cooling, the retry count
 	// and the error rules, and DisableCooling is ignored. A request without it
 	// keeps the single-switch cooling edit and leaves retry and rules as stored,
@@ -58,6 +64,10 @@ type SaveProviderRequest struct {
 	Website *string `json:"website,omitempty"`
 	// TestModel is console metadata; nil preserves it, empty selects automatic.
 	TestModel *string `json:"test_model,omitempty"`
+	// BalanceKey is the account key the provider's balance is read with (OpenRouter's
+	// management key), stored sealed by Oh My CPA and never written to CPA. It is
+	// write-only: nil keeps the stored key, a present empty string removes it.
+	BalanceKey *string `json:"balance_key,omitempty"`
 }
 
 // normalizeProviderWebsite accepts only a URL this console may render as a link.

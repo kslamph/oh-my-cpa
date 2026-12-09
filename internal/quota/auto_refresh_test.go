@@ -7,6 +7,7 @@ import (
 )
 
 func TestParseAutoRefreshSettingsIsStrict(t *testing.T) {
+	t.Parallel()
 	valid := map[string]AutoRefreshSettings{
 		`{"interval_minutes":0,"refresh_on_reset":true}`:     {IntervalMinutes: 0, IsRefreshOnResetEnabled: true},
 		`{"interval_minutes":30,"refresh_on_reset":false}`:   {IntervalMinutes: 30, IsRefreshOnResetEnabled: false},
@@ -39,6 +40,7 @@ func TestParseAutoRefreshSettingsIsStrict(t *testing.T) {
 }
 
 func TestResolveAutoRefreshSettingsFallsBackToDefaults(t *testing.T) {
+	t.Parallel()
 	defaults := DefaultAutoRefreshSettings()
 	if defaults.IntervalMinutes != 360 || !defaults.IsRefreshOnResetEnabled {
 		t.Fatalf("defaults = %+v, want a six-hour schedule and reset-driven reads on", defaults)
@@ -75,6 +77,7 @@ func TestResolveAutoRefreshSettingsFallsBackToDefaults(t *testing.T) {
 }
 
 func TestAutoRefreshTrigger(t *testing.T) {
+	t.Parallel()
 	const nowMS = int64(10_000_000_000)
 	minute := time.Minute.Milliseconds()
 	resetOnly := AutoRefreshSettings{IsRefreshOnResetEnabled: true}
@@ -190,15 +193,22 @@ func TestAutoRefreshTrigger(t *testing.T) {
 		{"a failed clear waits out the retry backoff", AutoRefreshSettings{}, func() AutoRefreshCandidate {
 			c := read(30 * minute)
 			c.ActiveCooldownExpiredAtMS = nowMS - 20*minute
-			c.LastAttemptAtMS = nowMS - 5*minute
+			c.LastClearAttemptAtMS = nowMS - 5*minute
 			return c
 		}(), AutoRefreshTriggerNone},
 		{"a failed clear is retried after the backoff", AutoRefreshSettings{}, func() AutoRefreshCandidate {
 			c := read(30 * minute)
 			c.ActiveCooldownExpiredAtMS = nowMS - 20*minute
-			c.LastAttemptAtMS = nowMS - 15*minute
+			c.LastClearAttemptAtMS = nowMS - 15*minute
 			return c
 		}(), AutoRefreshTriggerCooldownExpired},
+		{"successful cooldown clear does not back off subsequent dirty read", AutoRefreshSettings{}, func() AutoRefreshCandidate {
+			c := read(3 * minute)
+			c.LastClearAttemptAtMS = nowMS - minute
+			c.AutoPauseEnabled = true
+			c.DirtyAtMS = nowMS - 10_000
+			return c
+		}(), AutoRefreshTriggerDirty},
 		{"expired cooldown on disabled credential does not trigger", AutoRefreshSettings{}, func() AutoRefreshCandidate {
 			c := read(30 * minute)
 			c.ActiveCooldownExpiredAtMS = nowMS - 2*minute
@@ -207,6 +217,61 @@ func TestAutoRefreshTrigger(t *testing.T) {
 			c.Provider = "codex"
 			return c
 		}(), AutoRefreshTriggerNone},
+		{"dirty-on-traffic idle credential incurs zero polls", AutoRefreshSettings{}, func() AutoRefreshCandidate {
+			c := read(5 * minute)
+			c.AutoPauseEnabled = true
+			c.DirtyAtMS = c.LastObservedAtMS
+			return c
+		}(), AutoRefreshTriggerNone},
+		{"dirty-on-traffic waits 2m when far from threshold", AutoRefreshSettings{}, func() AutoRefreshCandidate {
+			c := read(1 * minute)
+			c.AutoPauseEnabled = true
+			c.DirtyAtMS = nowMS - 5_000
+			return c
+		}(), AutoRefreshTriggerNone},
+		{"dirty-on-traffic fires after 2m when dirty", AutoRefreshSettings{}, func() AutoRefreshCandidate {
+			c := read(2 * minute)
+			c.AutoPauseEnabled = true
+			c.DirtyAtMS = nowMS - 30_000
+			return c
+		}(), AutoRefreshTriggerDirty},
+		{"dirty-on-traffic tightens to 1m when near threshold", AutoRefreshSettings{}, func() AutoRefreshCandidate {
+			c := read(1 * minute)
+			c.AutoPauseEnabled = true
+			c.IsNearAutoPause = true
+			c.DirtyAtMS = nowMS - 10_000
+			return c
+		}(), AutoRefreshTriggerDirty},
+		{"dirty-on-traffic skips when auto-pause is not enabled", AutoRefreshSettings{}, func() AutoRefreshCandidate {
+			c := read(10 * minute)
+			c.DirtyAtMS = nowMS - 10_000
+			return c
+		}(), AutoRefreshTriggerNone},
+		{"dirty-on-traffic respects meta exclusion", AutoRefreshSettings{}, func() AutoRefreshCandidate {
+			c := read(10 * minute)
+			c.Provider = "meta"
+			c.AutoPauseEnabled = true
+			c.DirtyAtMS = nowMS - 10_000
+			return c
+		}(), AutoRefreshTriggerNone},
+		{"partial weekly header after 5h reset keeps carried 5h reset due", resetOnly, AutoRefreshCandidate{
+			Provider:         "codex",
+			IsSupported:      true,
+			LastObservedAtMS: nowMS - 10_000, // weekly-only header arrived after 5h reset + grace
+			WindowResets: []WindowReset{
+				{ResetAtMS: nowMS - 2*minute, ObservedAtMS: nowMS - 10*minute}, // carried pre-reset 5h
+				{ResetAtMS: nowMS + 6*24*60*minute, ObservedAtMS: nowMS - 10_000},
+			},
+		}, AutoRefreshTriggerReset},
+		{"header observing new 5h cycle satisfies reset trigger", resetOnly, AutoRefreshCandidate{
+			Provider:         "codex",
+			IsSupported:      true,
+			LastObservedAtMS: nowMS - 10_000,
+			WindowResets: []WindowReset{
+				{ResetAtMS: nowMS + 5*60*minute, ObservedAtMS: nowMS - 10_000},
+				{ResetAtMS: nowMS + 6*24*60*minute, ObservedAtMS: nowMS - 10_000},
+			},
+		}, AutoRefreshTriggerNone},
 	}
 	for _, tc := range cases {
 		if got := AutoRefreshTrigger(tc.settings, tc.candidate, nowMS); got != tc.want {
@@ -216,6 +281,7 @@ func TestAutoRefreshTrigger(t *testing.T) {
 }
 
 func TestWindowResetTimesSkipsUnstatedResets(t *testing.T) {
+	t.Parallel()
 	reset := int64(42)
 	zero := int64(0)
 	got := WindowResetTimes([]QuotaWindow{{ID: "a", ResetAtMS: &reset}, {ID: "b"}, {ID: "c", ResetAtMS: &zero}})

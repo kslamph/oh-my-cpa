@@ -3,7 +3,7 @@
 OMC is the identity and management layer above CPA, not a second model gateway.
 CPA owns protocol translation, credential execution and request routing. OMC owns
 names, organization, management projections, usage history and operator workflows.
-See [the domain vocabulary](../../CONTEXT.md) for terms.
+See [the domain vocabulary](domain-language.md) for terms.
 
 ## Runtime and code ownership
 
@@ -26,10 +26,10 @@ External MCP clients → MCP adapter → the same capability executor
 | CPA integration | [`internal/cpa`](../../internal/cpa): discovery, management and inference clients |
 | Persistence | [`internal/repository`](../../internal/repository), [`migrations`](../../migrations): transactions, retention and schema |
 | Usage and cost | [`internal/usage`](../../internal/usage), [`internal/pricing`](../../internal/pricing): ingestion, accounting and immutable quotes |
-| Credential observation | [`internal/quota`](../../internal/quota), [`internal/warmup`](../../internal/warmup): quota evidence and warmup task scheduling |
+| Credential observation | [`internal/quota`](../../internal/quota), [`internal/warmup`](../../internal/warmup): quota evidence, auto-pause policy and warmup task scheduling |
 | Automation | [`internal/agent`](../../internal/agent), [`internal/capability`](../../internal/capability), [`internal/mcpbridge`](../../internal/mcpbridge) |
 | Updates | [`internal/release`](../../internal/release) observes; [`internal/updater`](../../internal/updater) installs |
-| Browser | [`web/src`](../../web/src): route-owned pages, shared components, typed API and theme |
+| Browser | [`apps/web/src`](../../apps/web/src): domain features under `features/`, everything two or more features share under `shared/` |
 
 Discover individual endpoints from `internal/api/handler.go`, wire shapes from its
 DTOs, settings from `internal/config`, and schema from migrations. These are the
@@ -73,8 +73,8 @@ directly from the operator's browser under `Referrer-Policy: no-referrer`, witho
 server-side image proxy (`no-referrer` suppresses the `Referer` header, not the operator's IP
 address, request timing, or destination URL contents). Live OpenUI answers render directly in
 the console document without a client-side DOM mutation fence; off-screen rendering for HTML
-and PNG conversation exports (`web/src/agent/openui/staticRender.tsx`,
-`web/src/agent/conversationDownload.ts`) likewise mounts OpenUI interfaces in the live console
+and PNG conversation exports (`apps/web/src/features/agent/conversation/openui/staticRender.tsx`,
+`apps/web/src/features/agent/conversation/conversationDownload.ts`) likewise mounts OpenUI interfaces in the live console
 document before stripping non-inline URLs from the saved markup, so export creation can also
 initiate direct browser requests for any external image URLs in those interfaces (including
 interfaces not currently visible) before the saved HTML's enforced CSP applies. Avoiding an
@@ -84,18 +84,18 @@ enforced console CSP.
 
 Enforced CSP and rendering isolation apply to the specific surfaces OMC controls:
 
-- **Console and plugin frame shells**: `web/index.html` and
-  `web/src/components/plugins/pluginFrameShell.html` declare enforced
+- **Console and plugin frame shells**: `apps/web/index.html` and
+  `apps/web/src/features/plugins/components/pluginFrameShell.html` declare enforced
   `frame-src 'self' blob:` so frames stay on the console's own origin or blobs.
 - **Uploaded user assets**: custom icons, uploaded fonts, and Agent conversation images
   are served with enforced `Content-Security-Policy: default-src 'none'; style-src 'none'; sandbox`.
 - **Sandboxed model HTML (`present_html`)**: renders inside an opaque-origin
   `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` prefixed with an
-  enforced `default-src 'none'` policy (`web/src/agent/htmlDocument.ts`) that allows only
+  enforced `default-src 'none'` policy (`apps/web/src/features/agent/conversation/htmlDocument.ts`) that allows only
   inline styles/scripts and `data:`/`blob:` media, blocking remote subresources, fetches, and
   form submissions (a script inside the frame can still navigate its own frame, as noted in
   `htmlDocument.ts`).
-- **Exported standalone conversation HTML**: once written, enforces `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'` (`web/src/agent/conversationHtml.ts`), and `inertMarkup` (`web/src/agent/openui/exportMarkup.ts`) strips non-inline asset URLs from exported OpenUI markup so saved files remain self-contained offline.
+- **Exported standalone conversation HTML**: once written, enforces `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'` (`apps/web/src/features/agent/conversation/conversationHtml.ts`), and `inertMarkup` (`apps/web/src/features/agent/conversation/openui/exportMarkup.ts`) strips non-inline asset URLs from exported OpenUI markup so saved files remain self-contained offline.
 - **Model Markdown**: `ModelMarkdown` (via `safeMarkdownComponents`) renders Markdown image
   syntax as explicit external links rather than `<img>` elements.
 
@@ -161,6 +161,38 @@ operator-selected proxy. HTTPS and allowed IP-literal endpoints keep their exist
 proxy behavior. These server-side requests are separate from optional plugin logos,
 which browsers load as images rather than through an OMC outbound proxy.
 
+Official balance checks send credentials directly from OMC only to hardcoded official
+HTTPS endpoints with same-origin redirect guards and fixed local diagnostics: DeepSeek's
+`https://api.deepseek.com/user/balance` and OpenCode Go's
+`https://opencode.ai/inference/go/v1/usage` (Go lanes only, not Zen) with each provider
+API key, and OpenRouter's
+`https://openrouter.ai/api/v1/credits` with an OpenRouter management key. The management key is account-level and never serves requests, so it is not a CPA field:
+OMC historically stored it per flat provider row, sealed with the instance cipher in a
+positional overlay that moves with the row's other metadata, and accepts it write-only
+(a read reports only that it is set and, in the key-management projection, its mask). On
+grouped connection reads and refreshes (`?connection=true`), the connection's anchor row
+key is authoritative; when the anchor has no key, a single unambiguous legacy key stored
+on continuation member rows is reused, whereas distinct legacy keys across members refuse
+targeted reads and refreshes (`409 provider_balance_key_ambiguous`) until the operator
+saves one account key on the connection. OpenRouter's balance stays off until that key is
+stored. Authenticated console administrators can run checks manually, and
+OMC can refresh eligible stored connections on the scheduled quota interval. The public
+demo does not run live refreshes. Stored refreshes follow the stored route
+(`direct`/`none`, an explicit `proxy_url`, or OMC's inherited outbound proxy policy; the
+management key always takes the inherited policy), while request-supplied `proxy_url`
+overrides are permitted only alongside administrator-supplied draft credentials. Cached
+observations are keyed by HMAC fingerprints covering the provider, key, and resolved
+effective route, so changing the deployment outbound policy invalidates inherited
+readings without disturbing explicit per-key routes. Disabled connections are omitted
+from default cached balance listings (`GET`) unless a single connection is requested
+by `provider_id`, and are skipped or refused (`409 provider_disabled`) on stored
+balance refreshes (`POST`) unless `include_disabled: true` is specified.
+
+DeepSeek's pricing window adds one credential-free egress: a daily background fetch of
+`https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/<year>.json` through the
+same outbound policy. That calendar only labels the live window; saved price tiers and
+historical costs stay on the bundled immutable calendar.
+
 ### Agent and MCP
 
 The [capability executor](../agent-capabilities.md) owns authorization, approval and audit
@@ -218,6 +250,15 @@ unready for lazy re-fetch if CPA is unreachable) and broadcasts a secret-scrubbe
 `sync_error` frame on `/api/events` while recording the deferred audit outcome.
 [CPA integration](../cpa-v8-compat.md) explains adoption and legacy-layout handling.
 
+[Quota auto-pause](../features/quota.md#auto-pause) evaluates account-level quota
+headers from committed usage events. Traffic without usable headers can trigger a
+targeted read on the existing quota refresh loop. Header evidence does not replace
+stored quota observations. OMC records pause ownership and the required audit attempt
+before changing scheduling in CPA. Recovery is limited to the credential OMC paused:
+the live selector, provider and account fingerprint must still match. That fingerprint
+is stored as a digest, and an explicit disable through OMC takes precedence over
+automatic recovery.
+
 Probe availability with AUTH, never with a pop. Persist and sanitize input before
 deriving facts; report ingestion gaps rather than inventing events. Request details and decoded inbox rows have retention;
 dashboard usage facts are permanent. Late arrivals must count once, and unpriced
@@ -252,10 +293,9 @@ keep unsaved drafts separate from server refreshes. See [Design](design.md).
 
 The production SPA ships with the application. Preserve the configured base path
 through routing, assets, API calls and reverse proxies. Public CDNs are optional and
-require a local fallback so an offline deployment still renders the console: the
-browser CJK font path (`web/src/theme/cjkFont.ts`) loads Noto Sans SC slices from
-Google Fonts and falls back to platform CJK fonts when unreachable, separate from the
-optional server-side font installer (`OMCPA_GOOGLE_FONTS_URL`) that stores installed
+require a local fallback so an offline deployment still renders the console. The
+console draws in the platform's own fonts and requests none from the browser; the
+optional server-side font installer (`OMCPA_GOOGLE_FONTS_URL`) stores installed
 library families locally. Plugin publishers may declare optional HTTP(S) logos; the
 browser loads those directly, with bundled or neutral fallbacks when unavailable,
 while the public demo withholds external plugin logos. On the server side, the console

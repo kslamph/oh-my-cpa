@@ -1,0 +1,796 @@
+/* ── Shared pricing surfaces: the editor drawer, tier marks, cost breakdown ── */
+
+.drawer :global([data-slot='sheet-body']) {
+  padding: 20px 24px;
+}
+
+.drawer-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.drawer-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  font-family: var(--font-mono);
+}
+
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* The scope the editor writes to. It sits above the body so changing it reads as changing what
+   the drawer edits, not as one more field inside it. */
+.scopes {
+  margin-bottom: 20px;
+}
+
+.scope-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A channel with its own price: the one exception the tabs mark. The shared price is the quiet default. */
+.scope-own {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.mode-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mode-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+}
+
+.field-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-caption);
+}
+
+.required {
+  margin-left: 2px;
+  color: var(--danger);
+}
+
+.match-kind {
+  margin-left: auto;
+  flex: none;
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+/* ── One OpenRouter model ── */
+.upstream-summary {
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-lg);
+}
+
+.upstream-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.upstream-identity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.upstream-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-weight: 400;
+  font-family: var(--font-mono);
+}
+
+.upstream-name {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.upstream-endpoint-tag {
+  font-family: var(--font-mono);
+  color: var(--meta);
+}
+
+.rate-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.rate-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rate-cell dt {
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+.rate-cell dd {
+  margin: 0;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.tier-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+
+/* ── The OpenRouter picker ── */
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.picker-list {
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-xl);
+}
+
+.picker-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--fg-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.picker-option:last-child {
+  border-bottom: 0;
+}
+
+.picker-option:hover {
+  background: var(--hover);
+}
+
+.picker-option:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.picker-option-selected {
+  color: var(--fg);
+  box-shadow: inset 2px 0 0 var(--fg);
+  background: var(--selected-inset, var(--hover));
+}
+
+.picker-option-id {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+
+.picker-suggested {
+  flex: none;
+  color: var(--accent);
+  font-size: var(--text-caption);
+}
+
+.picker-option-provider {
+  flex: none;
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+.picker-option-rates {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Custom rates ── */
+.rate-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.rate-input,
+.tier-field,
+.multiplier-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+}
+
+.rate-input :global([data-slot='number-input']),
+.tier-field :global([data-slot='number-input']),
+.tier-field :global([data-slot='time-picker']) {
+  width: 100%;
+}
+
+.multiplier-field :global([data-slot='number-input']) {
+  width: 160px;
+}
+
+.rate-reference {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+.rate-delta {
+  font-variant-numeric: tabular-nums;
+}
+
+.rate-up {
+  color: var(--warn);
+}
+
+.rate-down {
+  color: var(--success);
+}
+
+/* Conditional pricing reads top to bottom with no gaps of its own: every part that can fold in or
+   out carries its spacing inside it, so a fold never leaves or takes a gap with a jump. */
+.tier-sections {
+  /* The room a card's edge ring and drop shadow take beyond its box; see `.tier-fold`. */
+  --tier-edge-room: 8px;
+  display: flex;
+  flex-direction: column;
+}
+
+.tier-lanes {
+  padding-top: 12px;
+}
+
+.tier-group {
+  display: flex;
+  flex-direction: column;
+  padding: 16px var(--tier-edge-room) 0;
+}
+
+.tier-group-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tier-group > .tier-group-head {
+  margin-bottom: 4px;
+}
+
+.tier-group-head h4 {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-weight: 500;
+}
+
+/* A folding box clips while it moves (and may stay clipped), so it reaches past the card on every
+   side by the room the card's edge ring and drop shadow need, and the card's slot gives that room
+   back: the card lines up with the section while its edge is never cut. The spacing between cards
+   lives inside each slot, so a card leaving takes its gap with it. */
+.tier-fold {
+  margin-inline: calc(var(--tier-edge-room) * -1);
+}
+
+.tier-slot {
+  padding: 6px var(--tier-edge-room) var(--tier-edge-room);
+}
+
+.tier-groups > .tier-slot {
+  padding: 16px 0 var(--tier-edge-room);
+}
+
+.tier-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+/* A window and its clock sit side by side, and stack when the row cannot hold both. */
+.tier-window-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.tier-window {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 16px;
+  min-width: 0;
+}
+
+/* The hours and "All day" share one line: ticking it greys the hours where they stand. */
+.tier-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.tier-zone {
+  flex: 1 1 220px;
+  max-width: 300px;
+}
+
+.tier-zone :global([data-slot='select-trigger']),
+.tier-zone :global([data-slot='combobox-trigger']) {
+  width: 100%;
+}
+
+.tier-window > :last-child:not(.tier-field) {
+  margin-left: auto;
+}
+
+.tier-weekdays {
+  gap: 2px;
+}
+
+.tier-weekday-item {
+  min-width: 0;
+  padding-inline: 4px;
+}
+
+.tier-exclusions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tier-exclusion-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.tier-exclude-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tier-exclude-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tier-exclude-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+  transition: color var(--motion-fast) var(--ease-standard);
+}
+
+.tier-exclude-remove:hover {
+  color: var(--fg);
+}
+
+.tier-exclude-remove:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.tier-exclude-adder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tier-date-input {
+  width: 148px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tier-date-sep {
+  color: var(--muted);
+  font-size: var(--text-caption);
+  user-select: none;
+}
+
+.tier-row {
+  position: relative;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  padding: 14px;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-lg);
+  transition: box-shadow var(--motion-base) var(--ease-standard);
+  /* A card scrolled into view stops short of the drawer's edges, never flush against the footer. */
+  scroll-margin-block: 24px;
+}
+
+.tier-row-invalid {
+  box-shadow: 0 0 0 1px var(--danger), var(--edge-drop);
+}
+
+/* A card whose remove action has no field row to sit on keeps it in the corner. */
+.tier-card-action {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+
+.tier-card-action + .tier-group-head {
+  padding-right: 36px;
+}
+
+.tier-condition {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+}
+
+.tier-condition > :last-child {
+  margin-left: auto;
+}
+
+.tier-threshold {
+  display: flex;
+  flex: 0 1 180px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 140px;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+}
+
+.tier-threshold :global([data-slot='number-input']),
+.tier-threshold :global([data-slot='input']) {
+  width: 100%;
+}
+
+/* The presets stand on the input's line, so choosing one reads as filling the field beside it. */
+.tier-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+
+/* The schedule a long-context tier can be limited to opens under its own tick box. */
+.tier-schedule {
+  display: flex;
+  flex-direction: column;
+}
+
+.tier-schedule-body {
+  padding-top: 12px;
+}
+
+.tier-preset {
+  border: 0;
+  min-height: 24px;
+  padding: 0 8px;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  background: transparent;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-md);
+  transition: box-shadow var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+
+.tier-preset:hover {
+  color: var(--fg);
+  box-shadow: var(--shadow-raised);
+}
+
+.tier-preset:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The thicker border takes its pixel from the padding, so selecting a preset never shifts the row. */
+.tier-preset-active {
+  padding: 0 7px;
+  color: var(--fg);
+  border: 2px solid var(--fg);
+}
+
+.tier-note {
+  color: var(--meta);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* What the tier charges, set apart from when it applies by a hairline. */
+.tier-rates-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.tier-rates-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tier-rates-label {
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+
+.tier-rates {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+/* ── The price ladder ── */
+.ladder-fold {
+  padding-top: 24px;
+}
+
+.schedule-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.schedule {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.schedule th,
+.schedule td {
+  padding: 6px 8px;
+  text-align: right;
+  font-weight: 400;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.schedule thead th {
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+.schedule th:first-child {
+  text-align: left;
+  color: var(--fg-2);
+  white-space: normal;
+}
+
+.schedule tbody th :global(.omc-icon) {
+  margin-right: 4px;
+  color: var(--meta);
+}
+
+.schedule td {
+  color: var(--fg);
+}
+
+.schedule-inherited,
+.schedule td.schedule-inherited {
+  color: var(--muted);
+}
+
+.schedule-ratio {
+  margin-left: 4px;
+  font-size: var(--text-caption);
+}
+
+.schedule-active th,
+.schedule-active td {
+  background: var(--hover);
+}
+
+/* ── History and a request's breakdown ── */
+.breakdown-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.breakdown-table th,
+.breakdown-table td {
+  padding: 6px 8px;
+  text-align: right;
+  font-weight: 400;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.breakdown-table th:first-child {
+  text-align: left;
+  color: var(--fg-2);
+}
+
+.breakdown-table thead th {
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+.history {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.history-item time {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-retired time {
+  color: var(--muted);
+}
+
+.history-source {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.history-rates {
+  flex-basis: 100%;
+}
+
+/* ── A request's cost breakdown ── */
+.breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.breakdown-tier {
+  margin: 0;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+}
+
+.breakdown-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--fg-2);
+}
+
+.breakdown-total strong {
+  color: var(--fg);
+  font-size: var(--text-title);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.breakdown-source {
+  margin: 0;
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+.breakdown-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .rate-grid,
+  .tier-rates {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tier-zone {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .rate-inputs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tier-date-input {
+    flex: 1 1 130px;
+    width: auto;
+  }
+}
+
+/* The answers to a new OpenRouter price, beside the notice that announces it. */
+.candidate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

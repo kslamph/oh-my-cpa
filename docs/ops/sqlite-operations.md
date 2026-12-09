@@ -16,7 +16,7 @@ This runbook is intended for system administrators and operators running Oh My C
    - Copying `oh-my-cpa.db` alone while the service is actively running can omit transactions that exist only in the `-wal` file, producing an incomplete or inconsistent snapshot.
 
 3. **Single-Connection Design**:
-   - The Go connection pool is fixed to `MaxOpenConns(1)` and `MaxIdleConns(1)`, with `busy_timeout=5000`, `foreign_keys=1`, `journal_mode=WAL`, and `synchronous=NORMAL`;
+   - The Go connection pool is fixed to `MaxOpenConns(1)` and `MaxIdleConns(1)`, with `busy_timeout=5000`, `page_size=16384` (for new databases), `auto_vacuum=INCREMENTAL`, `foreign_keys=1`, `journal_mode=WAL`, `synchronous=NORMAL`, `cache_size=-32768` (configurable via `OMCPA_SQLITE_CACHE_SIZE_MB`), `analysis_limit=1000`, and optional `mmap_size` (`OMCPA_SQLITE_MMAP_SIZE_MB`, default `0`);
    - Concurrent writes are serialized inside the application process rather than relying on SQLite lock retries.
 
 4. **Demo mode is outside every rule above, and the runbook is not about it**:
@@ -45,11 +45,15 @@ chmod 600 "${BACKUP_DIR}/oh-my-cpa-backup-${TIMESTAMP}.db"
 
 ### 2.2 Cold Backup Procedure (Scheduled Maintenance)
 
-When performing scheduled maintenance during an offline window:
+When performing scheduled maintenance during an offline window, select your deployment's
+Compose project explicitly with `-p <project>` (or `COMPOSE_PROJECT_NAME`). Fresh
+installs using `deploy/compose/compose.full.yml` default to project `compose` with
+`--env-file deploy/compose/.env`; existing deployments created from the earlier
+`deploy/compose.full.yml` layout use `-p deploy --env-file deploy/.env`:
 
 1. Gracefully stop the Oh My CPA service container:
    ```bash
-   docker compose --env-file deploy/.env -f deploy/compose.full.yml stop oh-my-cpa
+   docker compose -p <project> --env-file deploy/compose/.env -f deploy/compose/compose.full.yml stop oh-my-cpa
    ```
 2. Wait for the process to exit completely. On `SIGTERM`, the Go process stops accepting HTTP traffic and closes the database connection; SQLite checkpoints pending WAL pages and cleans up `-wal` and `-shm` files upon closing the final handle.
 3. Archive the entire data directory to a destination outside the source data directory:
@@ -142,7 +146,7 @@ oh-my-cpa database restore --rollback-id <restore-job-id> --confirm
 
 For Docker Compose installations, stop the OMC service and run the same command
 through its existing service definition, preserving its environment and data mount:
-`docker compose --env-file deploy/.env -f deploy/compose.full.yml run --rm --no-deps oh-my-cpa database cancel`, for example.
+`docker compose -p <project> --env-file deploy/compose/.env -f deploy/compose/compose.full.yml run --rm --no-deps oh-my-cpa database cancel`, for example.
 
 A restore into an existing database refuses to proceed if its rollback snapshot
 cannot be created. For a damaged database that cannot be read, preserve the stopped
@@ -272,9 +276,9 @@ When recovering from host failures or database corruption, choose the procedure 
 
 ### 3.1 Restoring from a `VACUUM INTO` Snapshot (`.db`)
 
-1. **Stop the service container**:
+1. **Stop the service container** (using your deployment's Compose project name, e.g. `compose` for `deploy/compose/` or `deploy` for earlier `deploy/compose.full.yml` layouts):
    ```bash
-   docker compose --env-file deploy/.env -f deploy/compose.full.yml stop oh-my-cpa
+   docker compose -p <project> --env-file deploy/compose/.env -f deploy/compose/compose.full.yml stop oh-my-cpa
    ```
 
 2. **Verify snapshot integrity on the host**:
@@ -305,9 +309,9 @@ When recovering from host failures or database corruption, choose the procedure 
 
 ### 3.2 Restoring from a Cold Tarball (`.tar.gz`)
 
-1. **Stop the service container**:
+1. **Stop the service container** (with the same `-p <project>` and `--env-file` used by your deployment):
    ```bash
-   docker compose --env-file deploy/.env -f deploy/compose.full.yml stop oh-my-cpa
+   docker compose -p <project> --env-file deploy/compose/.env -f deploy/compose/compose.full.yml stop oh-my-cpa
    ```
 
 2. **Verify archive checksum**:
@@ -344,8 +348,8 @@ These internal migration recovery points are separate from passphrase-protected
 Start the container, read its normalized mount path, and inspect the health endpoint:
 
 ```bash
-docker compose --env-file deploy/.env -f deploy/compose.full.yml start oh-my-cpa
-BASE_PATH=$(docker compose --env-file deploy/.env -f deploy/compose.full.yml \
+docker compose -p <project> --env-file deploy/compose/.env -f deploy/compose/compose.full.yml start oh-my-cpa
+BASE_PATH=$(docker compose -p <project> --env-file deploy/compose/.env -f deploy/compose/compose.full.yml \
   exec -T oh-my-cpa sh /usr/local/bin/omc-base-path)
 ```
 
@@ -360,7 +364,7 @@ BASE_PATH=$(docker compose --env-file deploy/.env -f deploy/compose.full.yml \
   ```
 - Or via container exec:
   ```bash
-  docker compose --env-file deploy/.env -f deploy/compose.full.yml exec -T oh-my-cpa \
+  docker compose -p <project> --env-file deploy/compose/.env -f deploy/compose/compose.full.yml exec -T oh-my-cpa \
     sh -c 'path=$(sh /usr/local/bin/omc-base-path); wget -q -O - "http://127.0.0.1:8080${path}/api/healthz"' | jq .
   ```
 
@@ -412,7 +416,7 @@ When upgrading Oh My CPA, the application automatically inspects and applies une
    - **Permanent (`usage_facts_15m`, `usage_facts_daily`, `usage_facts_local_daily`)**: Aggregated dashboard and Insights buckets. They grow with distinct model/credential/key combinations per bucket rather than raw request volume, and are never pruned. `usage_facts_local_daily` is rebuilt from `usage_facts_15m` whenever the OMC Time Zone changes.
    - **Rolling request records (`OMCPA_USAGE_RETENTION_DAYS`, default `90`, `0` keeps all)**: Applies to `usage_events`, `error_events`, `ingest_gaps` and discarded payloads. Editable live in **OMC Settings → Data retention** (`usage_retention_settings`). Records are pruned only after their ID is folded into the permanent `facts` checkpoint.
    - **Rolling captured payloads (`OMCPA_USAGE_INBOX_RETENTION_DAYS`, default `7`, `0` follows request horizon)**: Applies to decoded payloads in `usage_inboxes` (the largest part of the database).
-   - **Incremental vacuum**: New databases open with `auto_vacuum = INCREMENTAL`, and each hourly retention pass ends with bounded `PRAGMA incremental_vacuum` batches to return freed pages to disk.
+   - **Incremental vacuum & planner statistics**: New databases open with `page_size = 16384` and `auto_vacuum = INCREMENTAL`. Each hourly retention pass ends with bounded `PRAGMA incremental_vacuum` batches to return freed pages to disk, followed by a bounded `PRAGMA optimize` (`analysis_limit = 1000`) to keep `sqlite_stat1` planner statistics current without full-index scans.
 2. **Append-only price history (`model_price_versions`, `pricing_channel_versions`)**:
    - Price and channel versions are never pruned because historical request cost snapshots reference the exact version IDs they were locked against.
 3. **Encrypted Agent & Configuration documents (`agent_documents`, `cpa_config_backups`)**:
@@ -421,8 +425,14 @@ When upgrading Oh My CPA, the application automatically inspects and applies une
 4. **Space Reclamation & Compaction**:
    - The **System Information** page offers two serialized maintenance actions that acquire the repository write gate ([Architecture](../dev/architecture.md#state-and-request-lifetimes)):
      - **WAL checkpoint** (`PRAGMA wal_checkpoint(TRUNCATE)`): folds committed WAL frames back into the main database file and truncates `-wal`.
-     - **Rebuild** (`VACUUM`): compacts free pages (and upgrades older `auto_vacuum = NONE` databases to `INCREMENTAL`). Requires up to twice the database file size in free disk space.
-   - When the console is offline, stop OMC first and run the same commands on the host:
+     - **Rebuild** (`VACUUM`): compacts free pages, runs a best-effort bounded `PRAGMA optimize` pass when time remains before the WAL checkpoint, and upgrades older `auto_vacuum = NONE` databases to `INCREMENTAL`. Requires up to twice the database file size in free disk space. SQLite cannot change `page_size` while a database is online in WAL mode, so existing 4 KiB databases keep their page size during online `VACUUM`.
+   - **Offline lossless 16 KiB rebuild**: To upgrade an existing 4 KiB database to 16 KiB pages and `auto_vacuum = INCREMENTAL` without requiring an external `sqlite3` binary, stop OMC (ensuring no other process accesses the database) and run the built-in rebuild command as the OMC service user (Docker Compose already runs under `10001:10001`). It records an audit entry, writes a fresh 16 KiB snapshot via `VACUUM INTO`, verifies integrity, foreign keys, and schema history, refreshes `sqlite_stat1` with bounded `ANALYZE`, checkpoints cleanly, preserves file ownership, and replaces the original file atomically (leaving the original untouched on pre-replacement failure):
+     ```bash
+     oh-my-cpa database rebuild
+     # Docker Compose:
+     docker compose -p <project> --env-file deploy/compose/.env -f deploy/compose/compose.full.yml run --rm --no-deps oh-my-cpa database rebuild
+     ```
+   - For offline compaction only (without changing page size on a WAL database), when the host has `sqlite3` installed, stop OMC and run:
      ```bash
      sqlite3 /path/to/data/oh-my-cpa.db "PRAGMA wal_checkpoint(TRUNCATE);"
      sqlite3 /path/to/data/oh-my-cpa.db "VACUUM;"

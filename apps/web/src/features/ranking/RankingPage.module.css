@@ -1,0 +1,2273 @@
+/* Community ranking: one board panel whose list is the page, with the reader's seat in the head. */
+
+.ranking-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ── Seat line (page subtitle) ───────────────────────────────────────────── */
+
+.seat-today {
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+/* ── The reader's seat in the page head: who they are on the board ──────── */
+
+.seat-button {
+  max-width: 200px;
+  padding-left: 6px;
+}
+
+.seat-button-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seat-button-avatar {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Healthy seats stay quiet; a seat that needs attention marks the avatar's corner in its tone. */
+.seat-button-avatar[data-tone='warn']::after,
+.seat-button-avatar[data-tone='danger']::after {
+  content: '';
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--warn);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.seat-button-avatar[data-tone='danger']::after {
+  background: var(--danger);
+}
+
+/* ── Board panel: the board is the panel's title, its tabs ride the head rule ── */
+
+.board-panel {
+  container: board / inline-size;
+}
+
+.board-panel :global([data-slot='panel-head']) {
+  align-items: stretch;
+  padding-block: 0;
+}
+
+.board-panel :global([data-slot='panel-head-title']) {
+  display: flex;
+  min-width: 0;
+}
+
+.board-panel :global([data-slot='panel-head-extra']) {
+  align-self: center;
+  padding-block: 8px;
+}
+
+.board-panel :global([data-slot='panel-body']) {
+  padding-block: 12px 16px;
+}
+
+.board-title {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+}
+
+.board-tabs-root {
+  display: flex;
+  min-width: 0;
+}
+
+.board-tabs.board-tabs {
+  width: auto;
+  min-width: 0;
+  align-items: stretch;
+  gap: 2px;
+  margin-inline-start: -12px;
+  margin-block-end: calc(-1 * var(--hairline));
+  border-bottom: 0;
+}
+
+.board-tab.board-tab {
+  min-height: 48px;
+  padding-block: 0;
+  border-radius: 0;
+  color: var(--muted);
+  font-size: var(--text-body);
+  font-weight: 500;
+}
+
+.board-tab.board-tab:hover {
+  background: transparent;
+  color: var(--fg-2);
+}
+
+.board-tab.board-tab[data-active] {
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.formula {
+  flex: none;
+  align-self: center;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted);
+  cursor: help;
+}
+
+.formula:hover {
+  color: var(--fg-2);
+}
+
+.formula:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+/* ── Specialty boards: cache, success and first-token latency, as category podiums ── */
+
+/* A step quieter than the podium: each card names a board and its three places, and is a way into
+   the full board. A card names a board, so the set reads as content, not as a filter. */
+.specialties {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.specialties-heading {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+
+.specialty-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.specialty {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: var(--shadow-edge);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+:global(:root:not([data-reduced-motion='true'])) .specialty {
+  transition: var(--select-transition), transform var(--motion-fast) var(--ease-standard);
+}
+
+.specialty:active {
+  transform: scale(var(--press-scale));
+}
+
+.specialty:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.specialty-item {
+  display: flex;
+  min-width: 0;
+}
+
+.specialty-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* The modal's period line keeps its height while the board loads. */
+.specialty-modal-meta-pending {
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+}
+
+.specialty-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 20px;
+}
+
+.specialty-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.specialty-mine {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The cue brightens under the pointer and turns down while the card is open; the card never moves. */
+.specialty-cue {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+:global(:root:not([data-reduced-motion='true'])) .specialty-cue {
+  transition:
+    color var(--motion-fast) var(--ease-standard),
+    transform var(--motion-base) var(--ease-out);
+}
+
+.specialty:hover .specialty-cue {
+  color: var(--fg);
+}
+
+/* Three places, each on the list's own coin, so a card reads as a small podium in the list's terms. */
+.specialty-places {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 92px;
+}
+
+.specialty-place {
+  display: grid;
+  grid-template-columns: 24px 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.specialty-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.specialty-place[data-podium='1'] .specialty-name,
+.specialty-place[data-self] .specialty-name {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.specialty-value {
+  color: var(--fg-2);
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.specialty-place[data-podium='1'] .specialty-value {
+  color: var(--fg);
+}
+
+.specialty-empty {
+  align-self: center;
+  margin-block: auto;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+@container board (max-width: 720px) {
+  .specialty-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
+
+/* On a phone the specialty boards are one grouped list rather than three cards: each board a row
+   of its name, the reader's place and its leader, parted by the list's own hairline, so the three
+   take about the height of one card and the standings start just below them. */
+@media (max-width: 640px) {
+  .specialty-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    border-radius: var(--radius-lg);
+    background: var(--bg);
+    box-shadow: var(--shadow-edge);
+  }
+
+  .specialty-item {
+    position: relative;
+  }
+
+  .specialty-item + .specialty-item::before {
+    content: '';
+    position: absolute;
+    z-index: 1;
+    inset: 0 14px auto;
+    height: var(--hairline);
+    background: var(--border-soft);
+    pointer-events: none;
+  }
+
+  .specialty {
+    gap: 6px;
+    padding: 10px 14px;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .specialty-item:first-child .specialty {
+    border-start-start-radius: var(--radius-lg);
+    border-start-end-radius: var(--radius-lg);
+  }
+
+  .specialty-item:last-child .specialty {
+    border-end-start-radius: var(--radius-lg);
+    border-end-end-radius: var(--radius-lg);
+  }
+
+  .specialty:active {
+    transform: none;
+    background: var(--hover);
+  }
+
+  .specialty-places {
+    min-height: 24px;
+  }
+
+  /* The leader alone, without its coin: the row already says which board it leads. */
+  .specialty-place {
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    min-height: 24px;
+  }
+
+  .specialty-place > .rank[data-medal],
+  .specialty-place > :global(.placeholder:first-child) {
+    display: none;
+  }
+
+  .specialty-place:nth-child(n + 2) {
+    display: none;
+  }
+}
+
+/* The standings being replaced stay in place, dimmed, until the next ones land.
+
+   A narrow board is one column read top to bottom: podium, the reader's place, the specialty
+   boards, then the list. A wide one keeps the podium and the list in the main column and stands
+   the specialty boards beside them, so the list starts right under the podium. */
+.board-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.board-main {
+  display: contents;
+}
+
+.board-main > .podium {
+  order: 1;
+}
+
+.board-main > .mine {
+  order: 2;
+}
+
+.board-aside {
+  order: 3;
+  margin-block: 4px 8px;
+}
+
+.board-main > .board-bar {
+  order: 4;
+}
+
+.board-main > .board {
+  order: 5;
+}
+
+.board-body > .attribution {
+  order: 6;
+}
+
+@container board (min-width: 1040px) {
+  .board-body:has(> .board-aside) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 296px;
+    align-items: start;
+    gap: 8px 24px;
+  }
+
+  .board-body:has(> .board-aside) > :not(.board-main, .board-aside) {
+    grid-column: 1 / -1;
+  }
+
+  .board-body:has(> .board-aside) > .attribution {
+    justify-self: center;
+  }
+
+  .board-body:has(> .board-aside) > .board-main {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .board-body:has(> .board-aside) > .board-aside {
+    position: sticky;
+    inset-block-start: 16px;
+    margin: 4px 0 0;
+  }
+
+  .board-aside .specialty-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ── The reader's own place, under the podium ────────────────────────────── */
+
+/* The reader's seat, said at a standing's weight: one row-height line on a resting card, its place
+   on the list's coin and its facts in small neutral tags. The trailing word says where it goes. */
+.mine {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+  min-height: 44px;
+  margin-block-end: 4px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: var(--shadow-edge);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+:global(:root:not([data-reduced-motion='true'])) .mine {
+  transition: var(--select-transition);
+}
+
+.mine:hover {
+  box-shadow: var(--shadow-raised);
+}
+
+.mine:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.mine > .stand-avatar > .ranking-avatar {
+  box-shadow: none;
+}
+
+.mine-main,
+.mine-line {
+  display: contents;
+}
+
+.mine-label {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.mine-place {
+  flex: none;
+  color: var(--fg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mine-value {
+  flex: none;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The reading follows the place on a wide board, ahead of the tags. */
+.mine-tags {
+  order: 1;
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mine-tags .ranking-avatar {
+  flex: none;
+}
+
+.mine-cue {
+  order: 2;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+:global(:root:not([data-reduced-motion='true'])) .mine-cue {
+  transition: color var(--motion-fast) var(--ease-standard);
+}
+
+.mine:hover .mine-cue {
+  color: var(--fg);
+}
+
+/* A phone sets the banner in two rows: the face, the label over the place and the reading on the
+   first, the tags across the full width under them, so nothing wraps into a third line. */
+@media (max-width: 640px) {
+  .mine {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'avatar line value'
+      'tags tags tags';
+    align-items: center;
+    gap: 10px 12px;
+    padding: 12px 14px;
+  }
+
+  .mine > .stand-avatar {
+    grid-area: avatar;
+  }
+
+  .mine-line {
+    display: flex;
+    grid-area: line;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .mine-place {
+    font-size: var(--text-title);
+  }
+
+  .mine-value {
+    grid-area: value;
+    font-size: var(--text-title);
+  }
+
+  .mine-tags {
+    grid-area: tags;
+    order: 0;
+  }
+
+  .mine-cue {
+    display: none;
+  }
+}
+
+/* A located row flashes once in the accent, then settles back to its lift. */
+@keyframes ranking-row-flash {
+  0%, 30% {
+    background: color-mix(in oklch, var(--accent) 22%, var(--select-surface));
+  }
+}
+
+:global(:root:not([data-reduced-motion='true'])) .row[data-flash] {
+  animation: ranking-row-flash 1.4s var(--ease-out);
+}
+
+:global(:root[data-reduced-motion='true']) .row[data-flash] {
+  background: color-mix(in oklch, var(--accent) 14%, var(--select-surface));
+}
+
+.board-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  min-height: 32px;
+}
+
+.board-meta {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.board-search {
+  flex: 0 1 220px;
+  min-width: 140px;
+}
+
+/* ── Podium: the top three as a stand of cards above the list ───────────── */
+
+/* Each stand is a block inside the panel (`lg`, the page's own ground under the resting edge),
+   washed from its medal's hue at the top and ringed in that hue the way a state recolours a ring.
+   The champion stands in the middle, a step taller and a shade warmer. */
+.podium {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px;
+  margin: 4px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.stand,
+.stand-vacant {
+  --stand-wash: 10%;
+  --stand-ring: 32%;
+  min-width: 0;
+}
+
+.stand[data-place='2'],
+.stand-vacant[data-place='2'] {
+  order: 1;
+}
+
+.stand[data-place='1'] {
+  order: 2;
+  --stand-wash: 16%;
+  --stand-ring: 48%;
+}
+
+.stand[data-place='3'],
+.stand-vacant[data-place='3'] {
+  order: 3;
+}
+
+.stand {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background:
+    linear-gradient(
+      to bottom,
+      color-mix(in oklch, var(--ranking-fill) var(--stand-wash), var(--bg)),
+      var(--bg) 72%
+    );
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--ranking-fill) var(--stand-ring), transparent), var(--edge-drop);
+}
+
+.stand[data-place='1'] {
+  padding-block: 24px 20px;
+}
+
+/* The place, set large and faint whole inside the card's top corner: a figure the eye reads
+   before the badge, and one that stays behind everything on the card. The mono face has no
+   italic, so the slant is synthesized and leans past the glyph's box; the inline padding takes
+   that lean into the box, and the ink fades through its colour rather than `opacity`, whose
+   layer some engines (WebKit on phones) cut at the box edge. */
+.stand {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.stand-place {
+  --stand-place-ink: 12%;
+  position: absolute;
+  z-index: -1;
+  inset-block-start: 12px;
+  inset-inline-end: 10px;
+  padding-inline: 0.15em;
+  color: color-mix(in oklch, var(--ranking-fill) var(--stand-place-ink), transparent);
+  font-variant-numeric: tabular-nums;
+  font-size: 64px; /* glyph */
+  font-weight: 500;
+  font-style: italic;
+  line-height: 1;
+  pointer-events: none;
+  user-select: none;
+}
+
+.stand[data-place='1'] .stand-place {
+  --stand-place-ink: 16%;
+}
+
+/* A light ground lets the same metal recede further before it fades, so it takes more ink there. */
+:global(:root[data-theme-mode='light']) .stand-place {
+  --stand-place-ink: 22%;
+}
+
+:global(:root[data-theme-mode='light']) .stand[data-place='1'] .stand-place {
+  --stand-place-ink: 30%;
+}
+
+.stand-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.stand-avatar {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+}
+
+.stand-avatar > .ranking-avatar {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ranking-fill);
+}
+
+.stand-who {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stand-name {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.stand-name:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+/* A stand opens its seat from anywhere on it, and its metal ring brightens under the pointer. */
+.stand {
+  cursor: pointer;
+}
+
+:global(:root:not([data-reduced-motion='true'])) .stand {
+  transition: box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+.stand:hover {
+  --stand-ring: 64%;
+}
+
+.stand[data-place='1']:hover {
+  --stand-ring: 72%;
+}
+
+.stand[data-place='1'] .stand-name {
+  font-size: var(--text-title);
+}
+
+.stand-label {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+/* The place badge sits on the avatar's corner, cut from it by the card's ground. */
+.stand-medal {
+  position: absolute;
+  inset-block-end: -4px;
+  inset-inline-end: -6px;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background-color: var(--ranking-fill);
+  background-image: var(--medal-face);
+  box-shadow: var(--medal-rim), 0 0 0 2px var(--bg);
+  color: var(--ranking-ink);
+  font-size: var(--text-caption);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A ribboned medal is its own shape: no disc behind it, a little larger than the crown's, its
+   ribbon a deeper shade of its metal, and both parts cut from the card by the card's ground. */
+.stand-medal[data-shape='medal'] {
+  inset-block-end: -6px;
+  inset-inline-end: -9px;
+  width: 24px;
+  height: 26px;
+  background: none;
+  box-shadow: none;
+}
+
+.stand-medal[data-shape='medal'] > svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.medal-ribbon {
+  fill: color-mix(in oklch, var(--ranking-fill) 62%, var(--ranking-ink));
+  stroke: var(--bg);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
+.medal-disc {
+  stroke: var(--bg);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+
+.medal-shine {
+  stop-color: var(--medal-shine);
+}
+
+.medal-metal {
+  stop-color: var(--ranking-fill);
+}
+
+.medal-deep {
+  stop-color: var(--medal-deep);
+}
+
+.medal-groove {
+  fill: none;
+  stroke: color-mix(in oklch, var(--medal-deep) 70%, transparent);
+  stroke-width: 0.75;
+}
+
+.medal-place {
+  fill: var(--ranking-ink);
+  paint-order: stroke;
+  stroke: color-mix(in oklch, var(--medal-shine) 45%, transparent);
+  stroke-width: 0.6;
+  font-family: inherit;
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.stand-medal:not([data-shape]) > svg {
+  width: 62%;
+  height: 62%;
+  stroke-width: 2.25;
+}
+
+.stand[data-place='1'] .stand-medal:not([data-shape]) {
+  width: 22px;
+  height: 22px;
+}
+
+.stand-reading {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stand-value {
+  color: var(--fg);
+  font-size: var(--text-heading);
+  justify-self: start;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-tight);
+  white-space: nowrap;
+}
+
+.stand[data-place='1'] .stand-value {
+  font-size: var(--text-figure);
+}
+
+.stand-bar {
+  height: 4px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in oklch, var(--ranking-fill) 14%, var(--series-track));
+  overflow: hidden;
+}
+
+.stand-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-xs);
+  background: var(--ranking-fill);
+  transform-origin: left center;
+}
+
+.stand-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.stand-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stand-facts dt {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stand-facts dd {
+  margin: 0;
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@keyframes ranking-stand-enter {
+  from {
+    opacity: 0;
+  }
+}
+
+:global(:root:not([data-reduced-motion='true'])) .stand {
+  animation: ranking-stand-enter var(--motion-slow) var(--ease-out) both;
+}
+
+:global(:root:not([data-reduced-motion='true'])) .stand-bar > span {
+  transition: transform var(--motion-slow) var(--ease-out);
+}
+
+@container board (max-width: 720px) {
+  .podium {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .stand[data-place='1'] {
+    grid-column: 1 / -1;
+    order: 0;
+    padding-block: 16px;
+  }
+
+  .stand-vacant {
+    display: none;
+  }
+
+  .stand {
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .stand:not([data-place='1']) .stand-facts {
+    display: none;
+  }
+
+  .stand-place {
+    inset-block-start: 10px;
+    inset-inline-end: 8px;
+    font-size: 48px; /* glyph */
+  }
+}
+
+/* A phone stands the three as a real podium: three narrow columns, the champion raised in the
+   middle, each a face, a name and one figure, so the stand takes a screen's third rather than its
+   whole height. */
+@container board (max-width: 560px) {
+  .podium {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: end;
+    gap: 6px;
+    margin-block: 0 8px;
+  }
+
+  .stand[data-place='1'] {
+    grid-column: auto;
+    order: 2;
+    padding-block: 18px 12px;
+  }
+
+  .stand-vacant {
+    display: block;
+  }
+
+  .stand {
+    gap: 8px;
+    padding: 12px 8px 10px;
+    text-align: center;
+  }
+
+  .stand-head {
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .stand-who {
+    align-items: center;
+    width: 100%;
+  }
+
+  .stand-name,
+  .stand[data-place='1'] .stand-name {
+    font-size: var(--text-caption);
+  }
+
+  .stand-label {
+    display: none;
+  }
+
+  .stand-reading {
+    gap: 6px;
+  }
+
+  .stand-value {
+    justify-self: center;
+    font-size: var(--text-body);
+  }
+
+  .stand[data-place='1'] .stand-value {
+    font-size: var(--text-title);
+  }
+
+  .stand-place {
+    inset-block-start: 6px;
+    inset-inline-end: 4px;
+    font-size: 36px; /* glyph */
+  }
+}
+
+/* ── Standings ───────────────────────────────────────────────────────────── */
+
+/* Rows share the edges of the cards above them and inset their text as the cards do, so a lifted
+   row, a podium stand and a specialty card line up on both sides and in their content. */
+.board {
+  min-width: 0;
+}
+
+.row {
+  position: relative;
+  display: grid;
+  align-items: center;
+  column-gap: 16px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--radius-md);
+}
+
+.board .row {
+  grid-template-columns: 32px minmax(168px, 280px) minmax(0, 1fr);
+}
+
+/* A standing that opens its seat answers the pointer along its whole length: a faint wash rather
+   than a block, its bar inked to full strength so the eye runs along it to the figure, and a cue
+   at the end saying the row opens. The cue's place is held at rest, so nothing on the row moves.
+   The name inside is the button a keyboard reaches, and it lights the row the same way. */
+.row[data-opens] {
+  cursor: pointer;
+}
+
+:global(:root:not([data-reduced-motion='true'])) .row[data-opens] {
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+.row[data-opens]:not([data-self]):is(:hover, :focus-within) {
+  background: color-mix(in oklch, var(--fg) 3.5%, transparent);
+}
+
+.row[data-opens][data-self]:is(:hover, :focus-within) {
+  box-shadow: var(--shadow-raised);
+}
+
+.rows > .row[data-opens]:is(:hover, :focus-within)::before,
+.rows > .row[data-opens]:is(:hover, :focus-within) + .row::before {
+  display: none;
+}
+
+.row[data-opens]:not([data-podium], [data-self]):is(:hover, :focus-within) .bar > span {
+  background: var(--fg-2);
+}
+
+.row-cue {
+  position: absolute;
+  inset-block-start: calc(50% - 6px);
+  inset-inline-end: 2px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  opacity: 0;
+  transform: translateX(-4px);
+}
+
+:global(:root:not([data-reduced-motion='true'])) .row-cue {
+  transition:
+    opacity var(--motion-fast) var(--ease-standard),
+    transform var(--motion-base) var(--ease-out);
+}
+
+.row[data-opens]:is(:hover, :focus-within) .row-cue {
+  opacity: 1;
+  transform: none;
+}
+
+.who-open {
+  display: inline-flex;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.who-open:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.row-head {
+  min-height: 32px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+}
+
+/* Soft rules between standings travel with their rows; the lifted seat needs none around it. */
+.rows > .row + .row::before {
+  content: '';
+  position: absolute;
+  inset: 0 8px auto;
+  height: var(--hairline);
+  background: var(--border-soft);
+}
+
+.rows > .row[data-self] + .row::before,
+.rows > .row[data-self]::before {
+  display: none;
+}
+
+.row[data-self] {
+  background: var(--select-surface);
+  box-shadow: var(--shadow-selected);
+}
+
+.rank {
+  justify-self: center;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* A podium place is a struck coin: the metal's face lit from the top left, a rim of its deeper
+   shade, a ring pressed in a little inside the rim, and the figure raised off the face. */
+.rank[data-medal] {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background-color: var(--ranking-fill);
+  background-image: var(--medal-face);
+  box-shadow: var(--medal-rim), var(--medal-drop);
+  color: var(--ranking-ink);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  text-shadow: var(--medal-emboss);
+}
+
+.rank[data-medal]::before {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: inherit;
+  box-shadow: var(--medal-groove);
+  pointer-events: none;
+}
+
+/* The three places wear gold, silver and bronze, the colours every reader already ranks by. They
+   are metals rather than palette hues, so they keep their own values in every palette: each fill is
+   set at a step that reads as a disc, ring and bar on a dark ground and a light one, and its glyph
+   takes a deep ink of the same metal. Silver is cooler and brighter than the plain bars of the rows
+   below it, so it never reads as an unranked standing. */
+.row[data-podium='1'],
+.specialty-place[data-podium='1'],
+.seat-hero[data-place='1'],
+.seat-card[data-podium='1'],
+.medal-tag[data-medal='1'],
+.stand[data-place='1'],
+.stand-vacant[data-place='1'] {
+  --ranking-fill: oklch(0.8 0.15 82);
+  --ranking-ink: oklch(0.32 0.07 70);
+}
+
+.row[data-podium='2'],
+.specialty-place[data-podium='2'],
+.seat-hero[data-place='2'],
+.seat-card[data-podium='2'],
+.medal-tag[data-medal='2'],
+.stand[data-place='2'],
+.stand-vacant[data-place='2'] {
+  --ranking-fill: oklch(0.8 0.025 250);
+  --ranking-ink: oklch(0.3 0.02 250);
+}
+
+.row[data-podium='3'],
+.specialty-place[data-podium='3'],
+.seat-hero[data-place='3'],
+.seat-card[data-podium='3'],
+.medal-tag[data-medal='3'],
+.stand[data-place='3'],
+.stand-vacant[data-place='3'] {
+  --ranking-fill: oklch(0.68 0.12 52);
+  --ranking-ink: oklch(0.26 0.06 45);
+}
+
+/* Every medal on the page is cut from one material, derived from its metal: a shine and a deeper
+   shade either side of the fill, so gold, silver and bronze light and shade alike. */
+.rank[data-medal],
+.stand-medal {
+  --medal-shine: color-mix(in oklch, var(--ranking-fill) 50%, white);
+  --medal-deep: color-mix(in oklch, var(--ranking-fill) 68%, var(--ranking-ink));
+  --medal-face:
+    radial-gradient(90% 70% at 32% 20%, color-mix(in oklch, var(--medal-shine) 80%, transparent), transparent 60%),
+    linear-gradient(155deg, var(--medal-shine), var(--ranking-fill) 48%, var(--medal-deep));
+  --medal-rim: inset 0 0 0 1px color-mix(in oklch, var(--medal-deep) 85%, transparent);
+  --medal-drop: 0 1px 2px color-mix(in oklch, var(--ranking-ink) 40%, transparent);
+  --medal-groove:
+    inset 0 1px 0 color-mix(in oklch, var(--medal-deep) 60%, transparent),
+    0 1px 0 color-mix(in oklch, var(--medal-shine) 70%, transparent);
+  --medal-emboss: 0 1px 0 color-mix(in oklch, var(--medal-shine) 75%, transparent);
+}
+
+/* A standing that moves into or out of the podium turns its medal over rather than swapping it. */
+:global(:root:not([data-reduced-motion='true'])) .rank {
+  transition:
+    background-color var(--motion-base) var(--ease-out),
+    color var(--motion-base) var(--ease-out);
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.who-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.who-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.who-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row[data-self] .who-name {
+  font-weight: 600;
+}
+
+/* A seat's panels ride its name's line, each mark in a tile of one size, corner and ground, so marks
+   drawn in any style read as a set of equals. The tile is the height of the tag beside it. */
+.clients {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.client-tile {
+  display: inline-flex;
+}
+
+.client-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: var(--shadow-edge);
+}
+
+.client-mark-img {
+  display: block;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+}
+
+.metric {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-width: 0;
+}
+
+.bar {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: var(--radius-xs);
+  background: var(--series-track);
+  overflow: hidden;
+}
+
+.bar > span {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-xs);
+  background: var(--muted);
+  transform-origin: left center;
+}
+
+/* Another board or period moves the same people: their bars stretch to the new reading. */
+:global(:root:not([data-reduced-motion='true'])) .bar > span {
+  transition:
+    transform var(--motion-slow) var(--ease-out),
+    background-color var(--motion-base) var(--ease-out);
+}
+
+.row[data-self] .bar > span {
+  background: var(--accent);
+}
+
+/* A medal outranks the reader's own accent: the seat already reads by its lift and its tag. */
+.row[data-podium] .bar > span {
+  background: var(--ranking-fill);
+}
+
+.metric-value {
+  flex: none;
+  min-width: 64px;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.row-head .metric {
+  justify-content: flex-end;
+}
+
+.board-empty {
+  padding: 32px 8px;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* A seat outside the published standings follows them, apart by space alone. */
+.rows-detached {
+  margin-top: 12px;
+}
+
+/* A phone reads a standing by its name and its figure. */
+@media (max-width: 640px) {
+  .board .row {
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    column-gap: 12px;
+    min-height: 48px;
+  }
+
+  .board .bar {
+    display: none;
+  }
+
+  /* The headings leave the screen but stay with the table, so a screen reader still names each cell. */
+  .row-head {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* A phone row keeps to the seat and its figures. */
+  .who-clients {
+    display: none;
+  }
+
+  .board-search {
+    flex: 1 1 100%;
+  }
+}
+
+/* ── Attribution: the service the standings come from ────────────────────── */
+
+/* The credit line at the foot of the board, centred under everything it credits - the standings and
+   the specialty boards alike - in the footnote ink. The mark rests half-lit so the brand never
+   outshouts the board, and wakes with the name under the pointer. */
+.attribution {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  margin-block-start: 12px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--meta);
+  font-size: var(--text-caption);
+  text-decoration: none;
+}
+
+.attribution-mark {
+  flex: none;
+  opacity: 0.55;
+}
+
+.attribution-name {
+  color: var(--muted);
+}
+
+:global(:root:not([data-reduced-motion='true'])) .attribution-name,
+:global(:root:not([data-reduced-motion='true'])) .attribution-mark {
+  transition: color var(--motion-fast) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard);
+}
+
+.attribution:hover .attribution-name,
+.attribution:focus-visible .attribution-name {
+  color: var(--fg-2);
+}
+
+.attribution:hover .attribution-mark,
+.attribution:focus-visible .attribution-mark {
+  opacity: 1;
+}
+
+.attribution:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+@media (max-width: 640px) {
+  .attribution {
+    align-self: center;
+  }
+}
+
+/* The countdown to the next UTC cut sits among the board's facts; it carries a card, not a link. */
+.board-rollover {
+  cursor: default;
+}
+
+/* ── Avatar ──────────────────────────────────────────────────────────────── */
+
+.ranking-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: var(--thread-field);
+  box-shadow: var(--shadow-well);
+  color: var(--muted);
+  font-weight: 600;
+  user-select: none;
+}
+
+.ranking-avatar-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ── Join and sync dialog ────────────────────────────────────────────────── */
+
+.join {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* The seat as the board draws it, before GitHub is asked for its latest name and avatar. */
+.join-seat {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  background: var(--select-surface);
+  box-shadow: var(--shadow-selected);
+}
+
+.join-seat-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.join-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+}
+
+.join-waiting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px 0 8px;
+  text-align: center;
+}
+
+.join-waiting-pulse {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 9999px;
+  background: var(--select-surface);
+  box-shadow: var(--shadow-selected);
+  color: var(--fg);
+  font-size: 22px; /* glyph */
+}
+
+@keyframes ranking-waiting {
+  50% {
+    box-shadow: var(--shadow-selected), 0 0 0 8px color-mix(in oklch, var(--accent) 12%, transparent);
+  }
+}
+
+:global(:root:not([data-reduced-motion='true'])) .join-waiting-pulse {
+  animation: ranking-waiting 2.4s var(--ease-standard) infinite;
+}
+
+/* ── Terms: what joining means, read before the GitHub authorization ─────── */
+
+/* Three labelled sections apart by space alone; the agreement closes them as the step's answer. */
+.terms {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.terms-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* The destination leads with the service's own mark, as a sign-in names the provider it asks. */
+.terms-destination {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.terms-destination > svg {
+  flex: none;
+}
+
+.terms-destination-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.terms-destination-name {
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  color: var(--fg);
+  font-weight: 600;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The repository is the one link here, so it takes the page's link ink. */
+a.terms-destination-name {
+  color: var(--accent);
+}
+
+a.terms-destination-name:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+a.terms-destination-name:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.terms-destination-host {
+  color: var(--muted);
+  font-size: var(--text-caption);
+  line-height: var(--leading-normal);
+  font-family: var(--font-mono);
+}
+
+/* What leaves and what stays, side by side so each line is read against its opposite. */
+.terms-scope {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+
+.terms-scope-title {
+  margin: 0 0 8px;
+  color: var(--fg);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.terms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.terms-list li {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+}
+
+.terms-list li > svg {
+  align-self: center;
+  width: 12px;
+  height: 12px;
+}
+
+.terms-list[data-kind='sent'] li > svg {
+  color: var(--success);
+}
+
+.terms-list[data-kind='withheld'] li > svg {
+  color: var(--muted);
+}
+
+.terms-preview {
+  padding-top: 4px;
+}
+
+/* Each rule is one line: its name, then what it forbids. */
+.terms-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.terms-rules li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+}
+
+.terms-rules strong {
+  flex: none;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.terms-penalty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+}
+
+.terms-agree {
+  align-self: flex-start;
+  font-size: var(--text-caption);
+}
+
+@media (max-width: 640px) {
+  .terms-scope {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ── Snapshot preview ────────────────────────────────────────────────────── */
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.preview-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+
+:global(:root:not([data-reduced-motion='true'])) .preview-body {
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+
+.preview-body[data-fetching='true'] {
+  opacity: 0.6;
+}
+
+.preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.preview-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+}
+
+.preview-model {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-volume {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.preview-share {
+  min-width: 44px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  text-align: right;
+}
+
+.preview-bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  border-radius: var(--radius-xs);
+  background: var(--series-track);
+  overflow: hidden;
+}
+
+.preview-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-xs);
+  background: var(--muted);
+  transform-origin: left center;
+}
+
+:global(:root:not([data-reduced-motion='true'])) .preview-bar > span {
+  transition: transform var(--motion-slow) var(--ease-out);
+}
+
+/* A placeholder line stands in the line box of the text it replaces. */
+.preview-pending {
+  display: flex;
+  align-items: center;
+  min-height: 1lh;
+}
+
+.preview-meta {
+  grid-column: 1 / -1;
+  font-size: var(--text-caption);
+}
+
+/* ── Seat drawer: one seat's period on every board ─────────────────────── */
+
+/* The head: the face in its metal, the seat's name, and tags for its place on the board it was opened
+   from and the panels it reports through. */
+.seat-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.seat-hero:not([data-place]) .stand-avatar > .ranking-avatar {
+  box-shadow: none;
+}
+
+.seat-hero-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.seat-hero-name {
+  overflow: hidden;
+  color: var(--fg);
+  font-size: var(--text-heading);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seat-hero-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* One card per board, on the credential cards' anatomy: a head with the board's mark, its name and
+   the place on its coin; the reading large with its bar against the leader; a foot with how far up
+   the board the place is. The headline boards take a row of two, the specialty boards a row of three. */
+.seat-cards-frame {
+  container: seat-cards / inline-size;
+}
+
+.seat-cards {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.seat-card {
+  container: seat-card / inline-size;
+  display: grid;
+  grid-column: span 3;
+  grid-template-rows: auto auto auto auto 1fr;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 16px 12px;
+  border: 0;
+  border-radius: var(--radius-xl);
+  background: var(--bg);
+  box-shadow: var(--shadow-edge);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.seat-card[data-board='cache'],
+.seat-card[data-board='success'],
+.seat-card[data-board='ttft'] {
+  grid-column: span 2;
+}
+
+button.seat-card {
+  cursor: pointer;
+  transition: var(--select-transition);
+}
+
+button.seat-card:hover {
+  box-shadow: var(--shadow-raised);
+}
+
+button.seat-card:active {
+  transform: scale(var(--press-scale));
+}
+
+button.seat-card:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+/* A podium place on a board washes its card in the place's metal, as the podium's stands are. */
+.seat-card[data-podium] {
+  background:
+    linear-gradient(to bottom, color-mix(in oklch, var(--ranking-fill) 10%, var(--bg)), var(--bg) 72%);
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--ranking-fill) 32%, transparent), var(--edge-drop);
+}
+
+.seat-card[data-podium] .seat-card-mark {
+  background: color-mix(in oklch, var(--ranking-fill) 18%, var(--surface));
+  color: color-mix(in oklch, var(--ranking-fill) 70%, var(--fg));
+}
+
+button.seat-card[data-podium]:hover {
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--ranking-fill) 56%, transparent), var(--shadow-raised);
+}
+
+/* A place's tag takes its metal: tinted in it, and inked in it mixed toward the text so it reads on
+   a dark ground and a light one alike. */
+.medal-tag[data-medal] {
+  --tag-tone: color-mix(in oklch, var(--ranking-fill) 70%, var(--fg));
+  background: color-mix(in oklch, var(--ranking-fill) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ranking-fill) 36%, transparent);
+}
+
+/* The board the drawer was opened from is the one already in hand: lit, and going nowhere. */
+.seat-card[data-current] {
+  background: var(--select-surface);
+  box-shadow: var(--shadow-selected);
+}
+
+.seat-card[data-current][data-podium] {
+  background:
+    linear-gradient(to bottom, color-mix(in oklch, var(--ranking-fill) 12%, var(--select-surface)), var(--select-surface) 72%);
+}
+
+/* The board's name is never cut: it wraps under its mark when a narrow card or a long language
+   leaves it no room on the mark's line. */
+.seat-card-head {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+
+.seat-card-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--fg-2);
+}
+
+.seat-card-label {
+  min-width: 0;
+  color: var(--fg);
+  font-weight: 500;
+  line-height: var(--leading-tight);
+  overflow-wrap: break-word;
+}
+
+.seat-card-metric {
+  margin-block-start: 4px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  overflow-wrap: break-word;
+}
+
+.seat-card-value {
+  display: block;
+  min-width: 0;
+  min-height: 28px;
+  overflow: hidden;
+  color: var(--fg);
+  font-size: var(--text-title);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-tight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seat-card-unranked {
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: var(--text-body);
+}
+
+.seat-card-bar {
+  height: 4px;
+  border-radius: var(--radius-xs);
+  background: var(--series-track);
+  overflow: hidden;
+}
+
+.seat-card-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-xs);
+  background: var(--muted);
+  transform-origin: left center;
+}
+
+.seat-card[data-podium] .seat-card-bar > span {
+  background: var(--ranking-fill);
+}
+
+.seat-card[data-current]:not([data-podium]) .seat-card-bar > span {
+  background: var(--accent);
+}
+
+.seat-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  align-content: flex-end;
+  gap: 6px;
+  min-height: 20px;
+  margin-block-start: 4px;
+}
+
+.seat-card-cue {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+/* A narrow card stands its mark over the name, so the whole width goes to words. */
+@container seat-card (max-width: 200px) {
+  .seat-card-head {
+    grid-template-columns: 28px minmax(0, 1fr);
+    grid-template-areas:
+      'mark cue'
+      'label label';
+    row-gap: 8px;
+  }
+
+  .seat-card-mark { grid-area: mark; }
+  .seat-card-label { grid-area: label; }
+  .seat-card-cue { grid-area: cue; justify-self: end; }
+
+  .seat-card-value {
+    font-size: var(--text-body);
+  }
+}
+
+/* A narrow drawer (a phone, or one dragged thin) sets the cards two to a row, headline boards first
+   across the full width. */
+@container seat-cards (max-width: 480px) {
+  .seat-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .seat-card,
+  .seat-card[data-board] {
+    grid-column: span 1;
+  }
+
+  .seat-card[data-board='cost'],
+  .seat-card[data-board='usage'],
+  .seat-card[data-board='ttft'] {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ── Manage drawer ───────────────────────────────────────────────────────── */
+
+.drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drawer-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.seat-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.seat-head-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.seat-head-name {
+  overflow: hidden;
+  color: var(--fg);
+  font-size: var(--text-title);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fact-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fact-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  color: var(--fg);
+}
+
+.days {
+  display: flex;
+  flex-direction: column;
+}
+
+.day-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px 88px 112px;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 44px;
+}
+
+.day-row + .day-row:not(.day-head) {
+  box-shadow: inset 0 var(--hairline) 0 var(--border-soft);
+}
+
+.day-head {
+  min-height: 24px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.day-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.day-date {
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.day-num {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.day-head .day-num {
+  color: var(--muted);
+}
+
+.day-none {
+  color: var(--muted);
+}
+
+.day-state {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.day-note {
+  padding-bottom: 8px;
+}
+
+.danger-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 640px) {
+  .day-row {
+    grid-template-columns: minmax(0, 1fr) 72px 72px auto;
+  }
+
+  .day-date {
+    display: none;
+  }
+}
+
+/* In the modal the standings sit on the dialog's own text line, their lifted row reaching a step
+   past it, as a list in a dialog does. */
+.specialty-modal .board {
+  margin-inline: -8px;
+}
+
+.specialty-modal .row {
+  padding-inline: 8px;
+}

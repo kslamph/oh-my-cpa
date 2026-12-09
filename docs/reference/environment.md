@@ -42,13 +42,32 @@ These are read by the supplied Compose files, not by OMC itself.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `OMCPA_VERSION` | embedded stable tag; `v0.1.0-dev` for untagged source builds | Optional display/User-Agent version override; does not change the installed build |
-| `OMCPA_LISTEN_ADDR` | `:8080` | Process listen address (`deploy/native.env.example` sets `127.0.0.1:8080`; Docker bridge deployments change the host port with `OMCPA_BIND` instead, see [Changing the port](../operate/ports-storage.md#changing-the-port)) |
+| `OMCPA_LISTEN_ADDR` | `:8080` | Process listen address (`deploy/native/native.env.example` sets `127.0.0.1:8080`; Docker bridge deployments change the host port with `OMCPA_BIND` instead, see [Changing the port](../operate/ports-storage.md#changing-the-port)) |
 | `OMCPA_BASE_PATH` | `/` | URL prefix. The default serves the console at the root; a configured sub-path is normalised without a trailing slash |
-| `OMCPA_DEFAULT_LANGUAGE` | unset: each visitor's browser | Pins the console's reading language for every visitor: any registered console language ID (for example `zh` or `en`; see [`LANGUAGES`](../../web/src/i18n/language.ts)), or `auto` to follow each visitor's browser. A language chosen in the console is saved in that browser and outranks it, so changing the pin reaches every visitor who never chose one and leaves the others alone. Any other value stops start-up and lists the supported IDs |
+| `OMCPA_DEFAULT_LANGUAGE` | unset: each visitor's browser | Pins the console's reading language for every visitor: any registered console language ID (for example `zh` or `en`; see [`LANGUAGES`](../../apps/web/src/shared/i18n/language.ts)), or `auto` to follow each visitor's browser. A language chosen in the console is saved in that browser and outranks it, so changing the pin reaches every visitor who never chose one and leaves the others alone. Any other value stops start-up and lists the supported IDs |
 | `OMCPA_DATA_DIR` | `/data` (image) / `./data` (binary) | Directory holding `oh-my-cpa.db`. Local disk only |
+| `OMCPA_SQLITE_CACHE_SIZE_MB` | `32` | Per-connection SQLite page cache ceiling in MiB (`2`–`1024`). SQLite allocates cache pages lazily up to this limit |
+| `OMCPA_SQLITE_MMAP_SIZE_MB` | `0` | Optional SQLite memory-mapped I/O ceiling in MiB (`0`–`2047`). Disabled by default so disk I/O errors return `SQLITE_IOERR` rather than `SIGBUS` |
 | `OMCPA_PUBLIC_URL` | unset | The address browsers use. An `https://` value marks the session cookie `Secure` |
 | `OMCPA_TRUSTED_PROXY_CIDRS` | unset | Comma-separated CIDRs of reverse proxies whose forwarding headers may be trusted for login throttling |
 | `TZ` | system zone | Server calendar; see [Time zone](../operate/time-zone.md) |
+
+## CPA Usage Ranking
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OMCPA_RANKING_SERVICE_URL` | `https://ranking.router-for.ai` | Ranking endpoint read at startup. Unset and blank values use the default. Use HTTPS for public endpoints; HTTP is supported on loopback and private networks, over a direct connection that the outbound proxy's exclusions must allow. |
+
+Set the variable in the process environment, the native `.env` file, or the
+OMC service's Compose `environment:` block. The supplied Compose files also
+forward it from the Compose project’s `.env`. A native deployment applies a
+change on restart; a Compose deployment applies it when the OMC container is
+recreated (`docker compose up -d`).
+
+The leaderboard uses the new address immediately after restart. An existing seat
+stays bound to its original address, so reporting pauses on a mismatch. To join
+the new service, reset the local binding in Participation & Sync and join again.
+To keep the old seat, restore the original address instead.
 
 ## Gateway connection
 

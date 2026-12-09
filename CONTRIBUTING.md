@@ -27,7 +27,7 @@ The default development console is `http://127.0.0.1:5173/`.
 ## Find the relevant context
 
 - [AGENTS.md](AGENTS.md): boundaries and a task-oriented guide map for all contributors.
-- [CONTEXT.md](CONTEXT.md): project vocabulary.
+- [Domain language](docs/dev/domain-language.md): project vocabulary.
 - [Architecture](docs/dev/architecture.md): ownership and trust boundaries.
 - [Design](docs/dev/design.md): UI composition and interaction principles.
 - [Testing](docs/dev/testing.md): test ownership, local checks and CI expectations.
@@ -58,11 +58,16 @@ Maintainers may land tested work directly on `main`; agents commit or push only 
 asked. Use focused commits, explain the behavior changed, and include verification
 results and any limitations. Keep unrelated edits separate.
 
-Use concise conventional commit subjects (`fix:`, `feat:`, `refactor:`, `docs:`).
+Use concise, end-user-readable Conventional Commits PR titles (`feat:`, `perf:`,
+`fix:`, `chore:`, `docs:`, `test:`, `ci:`, `refactor:`) within 72 characters.
+Apply the matching type label when opening a pull request (and `ignore-for-release`
+for internal-only or unreleased follow-up changes); `.github/workflows/pr-labeler.yml`
+syncs type labels from PR titles and `.github/release.yml` groups generated GitHub
+Release notes from those labels (see [AGENTS.md](AGENTS.md) for the full PR contract).
 A draft PR is useful for large work in progress. Automated review supplements the
 repository checks and maintainer review; it does not replace either.
 
-User-facing copy belongs in every registered [locale catalog](web/src/i18n/locales/) rather
-than hardcoded in components. Follow the [copy guide](web/src/i18n/STYLE.md).
+User-facing copy belongs in every registered [locale catalog](apps/web/src/shared/i18n/locales/) rather
+than hardcoded in components. Follow the [copy guide](apps/web/src/shared/i18n/STYLE.md).
 Technical prose and intent-focused code comments are English. Contributions are
 licensed under the project's [MIT license](LICENSE).

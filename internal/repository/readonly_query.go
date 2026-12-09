@@ -71,7 +71,10 @@ var QUERY_READABLE_TABLES = map[string][]string{
 	"exchange_rate_cache":           nil,
 	"pricing_sync_state":            nil,
 	"pricing_upstream_catalog":      nil,
+	"pricing_list_price_catalog":    nil,
+	"pricing_list_price_state":      nil,
 	"quota_refresh_attempts":        nil,
+	"quota_auto_pauses":             {"account_id"},
 	"quota_snapshots":               nil,
 	"quota_capacity_cycles":         nil,
 	"release_check_state":           nil,
@@ -86,12 +89,14 @@ var QUERY_READABLE_TABLES = map[string][]string{
 	"usage_facts_15m":               nil,
 	"usage_facts_daily":             nil,
 	"usage_facts_local_daily":       nil,
+	"usage_ranking_day_state":       {"pending_payload_json"},
 	"usage_retention_settings":      nil,
 }
 
 // QUERY_HIDDEN_TABLES are never readable, with the reason recorded for the next reviewer.
 var QUERY_HIDDEN_TABLES = map[string]string{
 	"outbound_proxy_settings":    "encrypted outbound proxy credentials",
+	"usage_ranking_config":       "encrypted ranking writer bearer credential",
 	"database_backup_automation": "encrypted cloud credentials and automatic backup passphrase",
 	"custom_icons":               "operator-uploaded artwork is only returned by the authenticated image endpoint",
 	"fonts":                      "the font library is read through its own endpoint",
@@ -99,6 +104,8 @@ var QUERY_HIDDEN_TABLES = map[string]string{
 	"agent_documents":            "encrypted agent conversations and pending operations",
 	"cpa_config_backups":         "encrypted copies of CPA configuration files, which carry every secret in them",
 	"cpa_instances":              "the encrypted CPA management key",
+	"sqlite_stat1":               "SQLite query-planner statistics cover hidden tables as well as readable ones",
+	"sqlite_stat4":               "SQLite histogram statistics can retain sample column values from indexed tables",
 	"ui_preferences":             "operator preferences, including the playground's saved conversation",
 	"usage_inboxes":              "raw usage payloads as CPA published them, which can carry client keys",
 }

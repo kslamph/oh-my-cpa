@@ -1,0 +1,164 @@
+/* The sign-in page: one surface. The header runs the full width, the form stands on the left and,
+   on a wide screen, the OMC mark on the right, with the signal field (SignInStage) flowing under the
+   whole page through both. The shared `auth-*` rules in index.css still own the column, the title
+   and the agent consent screen. */
+
+.shell {
+  position: relative;
+  isolation: isolate;
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 64px minmax(0, 1fr);
+  background: var(--bg);
+  overflow: hidden;
+}
+@media (min-width: 901px) {
+  .shell[data-staged] { grid-template-columns: minmax(420px, 0.9fr) minmax(0, 1.1fr); }
+}
+
+.header {
+  position: relative;
+  z-index: 1;
+  grid-row: 1;
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 max(20px, env(safe-area-inset-right)) 0 max(28px, env(safe-area-inset-left));
+  animation: sign-in-fade 320ms var(--ease-out) backwards;
+}
+.menus { display: flex; align-items: center; gap: 6px; }
+
+/* The mark's column runs the full height, under the header, so the mark centres in the window as
+   the form does. */
+.stage-slot {
+  position: relative;
+  grid-row: 1 / -1;
+  grid-column: 2;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+}
+
+.main {
+  grid-row: 2;
+  grid-column: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  /* The bottom padding matches the header, so the column centres in the viewport. */
+  padding: 24px 28px 88px;
+}
+
+.card {
+  max-width: 380px;
+}
+
+/* Beside the orb, the form stands toward the middle of the page, so the two read as one composition
+   rather than two halves. */
+@media (min-width: 901px) {
+  .shell[data-staged] .card {
+    margin-inline: auto clamp(32px, 7vw, 140px);
+  }
+}
+
+/* The page's one title, left-aligned with the form under it. */
+.card :global(.auth-title) {
+  margin-bottom: 8px;
+  text-align: start;
+  font-size: var(--text-figure);
+  letter-spacing: var(--tracking-tight);
+}
+.subtitle {
+  margin: 0 0 28px;
+  color: var(--fg-2);
+  font-size: var(--text-body);
+  line-height: var(--leading-normal);
+}
+
+.options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: -6px 0 20px;
+}
+
+.reconnect-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+/* Signing in: a light sweeps across the button for as long as the key is checked. */
+.submit {
+  position: relative;
+  overflow: hidden;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.submit:active {
+  transform: scale(0.985);
+}
+
+.submit[aria-busy='true']::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--accent) 35%, transparent) 50%, transparent 70%);
+  animation: submit-sweep 1100ms var(--ease-standard) infinite;
+}
+
+@keyframes submit-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+/* Copy re-flows in when the language changes: it comes up through a short blur. */
+.swap {
+  display: inline-block;
+  animation: copy-swap 380ms var(--ease-out) backwards;
+}
+
+@keyframes copy-swap {
+  from { opacity: 0; filter: blur(4px); transform: translateY(3px); }
+}
+
+.submit :global(.omc-icon-arrow-right) {
+  transition: transform var(--motion-base) var(--ease-out);
+}
+.submit:hover :global(.omc-icon-arrow-right),
+.submit:focus-visible :global(.omc-icon-arrow-right) {
+  transform: translateX(3px);
+}
+
+/* Each outline row reserves the height of the part it stands for, margins included. */
+.placeholder-title { margin: 2px 0 14px; }
+.placeholder-subtitle { margin: 6px 0 38px; }
+.placeholder-label { margin: 4px 0 18px; }
+.placeholder-option { margin: 18px 0 30px; }
+
+/* The form's parts arrive top to bottom as one wave: a short travel, a short stagger, and the
+   last part settled about 0.4s after the first, so the form is ready before the eye looks for it.
+   Reduced motion places them at once. */
+.rise {
+  animation: sign-in-rise 340ms var(--ease-out) backwards;
+  animation-delay: calc(var(--rise, 0) * 28ms);
+}
+
+@keyframes sign-in-rise {
+  from { opacity: 0; transform: translateY(6px); }
+}
+@keyframes sign-in-fade {
+  from { opacity: 0; }
+}
+
+@media (max-width: 640px) {
+  .header { padding: 0 16px 0 20px; }
+  .main { padding: 8px 20px 56px; }
+}

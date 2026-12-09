@@ -227,6 +227,7 @@ func assertNoProviderSecrets(t *testing.T, label, body string) {
 }
 
 func TestUsageEventsResolveProviderKeyMask(t *testing.T) {
+	t.Parallel()
 	reads := &atomic.Int64{}
 	client, baseURL, repo := startDashboardTestServer(t, providerKeyMaskFixture(t, reads, 0))
 	seedProviderKeyMaskEvents(t, repo)
@@ -324,6 +325,7 @@ func TestUsageEventsResolveProviderKeyMask(t *testing.T) {
 }
 
 func TestUsageEventDetailMatchesListProviderKeyMask(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, providerKeyMaskFixture(t, nil, 0))
 	seedProviderKeyMaskEvents(t, repo)
 
@@ -384,6 +386,7 @@ func TestUsageEventDetailMatchesListProviderKeyMask(t *testing.T) {
 // The interleaving is controlled by channels rather than by sleeping, so the test
 // asserts the ordering it claims instead of hoping for it.
 func TestProviderKeyMaskCacheWithholdsAnInvalidatedRead(t *testing.T) {
+	t.Parallel()
 	cache := newProviderKeyMaskCache()
 	const key = "default|http://cpa|openai-compatibility"
 
@@ -425,6 +428,7 @@ func TestProviderKeyMaskCacheWithholdsAnInvalidatedRead(t *testing.T) {
 // TestProviderKeyMaskCacheHonoursCancellation pins that a waiter gives up when its
 // own request is over, rather than parking until a read it no longer needs finishes.
 func TestProviderKeyMaskCacheHonoursCancellation(t *testing.T) {
+	t.Parallel()
 	cache := newProviderKeyMaskCache()
 	const key = "default|http://cpa|openai-compatibility"
 
@@ -459,6 +463,7 @@ func TestProviderKeyMaskCacheHonoursCancellation(t *testing.T) {
 // this feature from multiplying into credential reads: a page reads a list once,
 // and concurrent pages share one read rather than starting their own.
 func TestProviderKeyMaskCacheCoalescesAndCaches(t *testing.T) {
+	t.Parallel()
 	var reads atomic.Int64
 	client, baseURL, repo := startDashboardTestServer(t, providerKeyMaskFixture(t, &reads, 50*time.Millisecond))
 	seedProviderKeyMaskEvents(t, repo)
@@ -497,6 +502,7 @@ func TestProviderKeyMaskCacheCoalescesAndCaches(t *testing.T) {
 // cannot be read leaves the masks empty and the request list intact. A display
 // label must never be able to fail the page that shows request history.
 func TestProviderKeyMasksSurviveAnUnreadableGateway(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, func(writer http.ResponseWriter, request *http.Request) {
 		// Every credential list answers 500, which is what a gateway that is up but
 		// broken looks like.
@@ -532,6 +538,7 @@ func TestProviderKeyMasksSurviveAnUnreadableGateway(t *testing.T) {
 // a failed read answers with nothing, is not retried per call, and never serves a
 // previous read's masks after the list went unreadable.
 func TestProviderKeyMaskCacheNegativeCachesFailures(t *testing.T) {
+	t.Parallel()
 	cache := newProviderKeyMaskCache()
 	loads := 0
 	fail := func(context.Context) (map[string]string, error) {
@@ -576,6 +583,7 @@ func TestProviderKeyMaskCacheNegativeCachesFailures(t *testing.T) {
 // TestProviderKeyMaskCacheIsPerInstance pins that re-pointing the console cannot
 // serve masks resolved from the previous gateway.
 func TestProviderKeyMaskCacheIsPerInstance(t *testing.T) {
+	t.Parallel()
 	cache := newProviderKeyMaskCache()
 	first := func(context.Context) (map[string]string, error) {
 		return map[string]string{"idx-a": "first-key••••••••aaaa"}, nil
@@ -593,6 +601,7 @@ func TestProviderKeyMaskCacheIsPerInstance(t *testing.T) {
 }
 
 func TestProviderKeyMaskIndexReadsOnlyTheListsThePageNeeds(t *testing.T) {
+	t.Parallel()
 	var reads atomic.Int64
 	client, baseURL, repo := startDashboardTestServer(t, providerKeyMaskFixture(t, &reads, 0))
 	now := time.Now().UnixMilli()
@@ -609,5 +618,141 @@ func TestProviderKeyMaskIndexReadsOnlyTheListsThePageNeeds(t *testing.T) {
 	}
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("an OAuth-only window read %d credential lists", got)
+	}
+}
+
+func TestProviderKeyMaskResolveWithholdsPreloadedHitAfterMidRequestInvalidation(t *testing.T) {
+	t.Parallel()
+	compatStarted := make(chan struct{})
+	releaseCompat := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { close(releaseCompat) })
+	}
+	var blockCompat atomic.Bool
+
+	var targetHandler *Handler
+	client, baseURL, repo := startDashboardTestServer(t, func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/v0/management/claude-api-key":
+			_, _ = writer.Write([]byte(`{"claude-api-key": [{"api-key": "` + testProviderKeyC + `", "auth-index": "idx-claude"}]}`))
+		case "/v0/management/openai-compatibility":
+			if blockCompat.CompareAndSwap(true, false) {
+				close(compatStarted)
+				<-releaseCompat
+			}
+			_, _ = writer.Write([]byte(`{"openai-compatibility": [{"name": "Relay", "base-url": "https://relay.example.test/v1", "api-key-entries": [{"api-key": "` + testProviderKeyA + `", "auth-index": "idx-pair-a"}]}]}`))
+		default:
+			_, _ = writer.Write([]byte(`{}`))
+		}
+	}, func(h *Handler) {
+		targetHandler = h
+	})
+	// Register after startDashboardTestServer so LIFO cleanup unblocks any
+	// in-flight handler before httptest.Server.Close waits for active requests.
+	t.Cleanup(release)
+
+	now := time.Now().UnixMilli()
+	// Seed and warm only the claude namespace first so it sits fresh in cache.
+	if _, err := repo.InsertUsageEvents(context.Background(), []usage.Event{{
+		InstanceID: "default", EventKey: "evt-claude-only", Provider: "claude",
+		AuthType: "apikey", AuthIndex: "idx-claude", Model: "m", TimestampMS: now,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	warmPage := fetchProviderKeyMaskPage(t, client, baseURL)
+	if len(warmPage.Items) != 1 || warmPage.Items[0].ProviderKeyMask != testProviderKeyMask(testProviderKeyC) {
+		t.Fatalf("expected warm claude mask, got %+v", warmPage.Items)
+	}
+
+	// Add an openai-compatibility event so the next request hits cache for claude
+	// and misses for openai-compatibility, then invalidate while the miss is in flight.
+	if _, err := repo.InsertUsageEvents(context.Background(), []usage.Event{{
+		InstanceID: "default", EventKey: "evt-compat-miss", Provider: "openai-compatible-relay",
+		AuthType: "apikey", AuthIndex: "idx-pair-a", Model: "m", TimestampMS: now + 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	blockCompat.Store(true)
+	type pageResult struct {
+		status int
+		body   []byte
+		page   providerKeyMaskPage
+		err    error
+	}
+	pageCh := make(chan pageResult, 1)
+	go func() {
+		resp, err := client.Get(baseURL + "/omc/api/v1/usage/events?limit=50")
+		if err != nil {
+			pageCh <- pageResult{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		var bodyBuf strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, readErr := resp.Body.Read(buf)
+			if n > 0 {
+				bodyBuf.Write(buf[:n])
+			}
+			if readErr != nil {
+				break
+			}
+		}
+		raw := []byte(bodyBuf.String())
+		var decoded providerKeyMaskPage
+		decodeErr := json.Unmarshal(raw, &decoded)
+		pageCh <- pageResult{status: resp.StatusCode, body: raw, page: decoded, err: decodeErr}
+	}()
+
+	select {
+	case <-compatStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for openai-compatibility lookup to start")
+	}
+	targetHandler.providerKeyMasks.invalidate()
+	release()
+
+	var midResult pageResult
+	select {
+	case midResult = <-pageCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for mid-invalidation usage events response")
+	}
+	if midResult.err != nil {
+		t.Fatalf("mid-invalidation request failed: %v (status=%d body=%s)", midResult.err, midResult.status, midResult.body)
+	}
+	if midResult.status != http.StatusOK {
+		t.Fatalf("mid-invalidation status = %d, want 200 (body=%s)", midResult.status, midResult.body)
+	}
+	if len(midResult.page.Items) != 2 {
+		t.Fatalf("mid-invalidation returned %d items, want 2: %+v", len(midResult.page.Items), midResult.page.Items)
+	}
+	seenKeys := make(map[string]string, len(midResult.page.Items))
+	for _, item := range midResult.page.Items {
+		seenKeys[item.EventKey] = item.ProviderKeyMask
+	}
+	for _, wantKey := range []string{"evt-claude-only", "evt-compat-miss"} {
+		mask, ok := seenKeys[wantKey]
+		if !ok {
+			t.Fatalf("mid-invalidation response dropped event %s: %+v", wantKey, midResult.page.Items)
+		}
+		if mask != "" {
+			t.Fatalf("mid-request invalidation leaked preloaded/in-flight mask on %s: %q", wantKey, mask)
+		}
+	}
+
+	// The next request resolves both namespaces fresh.
+	freshPage := fetchProviderKeyMaskPage(t, client, baseURL)
+	if len(freshPage.Items) != 2 {
+		t.Fatalf("fresh page returned %d items, want 2: %+v", len(freshPage.Items), freshPage.Items)
+	}
+	got := make(map[string]string, len(freshPage.Items))
+	for _, item := range freshPage.Items {
+		got[item.EventKey] = item.ProviderKeyMask
+	}
+	if got["evt-claude-only"] != testProviderKeyMask(testProviderKeyC) || got["evt-compat-miss"] != testProviderKeyMask(testProviderKeyA) {
+		t.Fatalf("expected fresh masks after invalidation, got %v", got)
 	}
 }

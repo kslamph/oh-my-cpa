@@ -27,6 +27,7 @@ type keyGroupCase struct {
 // asserted whole, so an edit that rewrote anything the operator did not change
 // shows in the diff.
 func TestKeyGroupsGolden(t *testing.T) {
+	t.Parallel()
 	testkit.Cases(t, "testdata/golden/key-groups", func(t *testing.T, input testkit.Case) any {
 		var body keyGroupCase
 		if err := json.Unmarshal(input.Body, &body); err != nil {
@@ -88,7 +89,7 @@ func mergedEntry(t *testing.T, entry ConfigAPIKey, patch json.RawMessage) Config
 	if err := json.Unmarshal(merged, &edited); err != nil {
 		t.Fatal(err)
 	}
-	edited.origin, edited.runtimeBaseURL, edited.pool = entry.origin, entry.runtimeBaseURL, entry.pool
+	edited.origin, edited.runtimeBaseURL, edited.pool, edited.explicitAllowVertexSignaturesFalse = entry.origin, entry.runtimeBaseURL, entry.pool, entry.explicitAllowVertexSignaturesFalse
 	return edited
 }
 

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,7 +36,7 @@ func startSystemTestServer(t *testing.T) (*http.Client, string, *repository.Repo
 	}))
 	t.Cleanup(cpaServer.Close)
 
-	db, err := repository.Open(context.Background(), fmt.Sprintf("file:mem_sys_%d?mode=memory&cache=shared", time.Now().UnixNano()))
+	db, err := repository.Open(context.Background(), apiMemoryDSN())
 	if err != nil {
 		t.Fatalf("open memory repo: %v", err)
 	}
@@ -88,6 +87,7 @@ func startSystemTestServer(t *testing.T) (*http.Client, string, *repository.Repo
 }
 
 func TestSystemInfoEndpoint(t *testing.T) {
+	t.Parallel()
 	client, baseURL, _ := startSystemTestServer(t)
 
 	req, _ := http.NewRequest(http.MethodGet, baseURL+"/omc/api/v1/management/system", nil)
@@ -185,6 +185,7 @@ func TestSystemInfoEndpoint(t *testing.T) {
 }
 
 func TestSystemDiagnosticsEndpoint(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startSystemTestServer(t)
 
 	req, _ := http.NewRequest(http.MethodGet, baseURL+"/omc/api/v1/management/system/diagnostics", nil)
@@ -241,6 +242,7 @@ func stringContains(s, substr string) bool {
 // deleted them rather than moved them, and the failure would only surface when somebody
 // needed to diagnose a database.
 func TestDiagnosticsBundleCarriesWhatThePageStoppedShowing(t *testing.T) {
+	t.Parallel()
 	client, baseURL, _ := startSystemTestServer(t)
 
 	resp, err := client.Get(baseURL + "/omc/api/v1/management/system/diagnostics")
@@ -263,14 +265,14 @@ func TestDiagnosticsBundleCarriesWhatThePageStoppedShowing(t *testing.T) {
 	// The facts the page no longer shows.
 	for _, key := range []string{
 		"schema_version", "page_size", "page_count", "freelist_count",
-		"free_page_bytes", "used_bytes", "journal_mode",
+		"free_page_bytes", "used_bytes", "journal_mode", "auto_vacuum", "cache_size",
 	} {
 		if _, present := database[key]; !present {
 			t.Errorf("the diagnostics bundle is missing %q, which the page no longer reports either", key)
 		}
 	}
 	// A setting a connection declined to answer must be absent, not fabricated as zero.
-	for _, key := range []string{"synchronous", "foreign_keys", "busy_timeout_ms"} {
+	for _, key := range []string{"synchronous", "foreign_keys", "busy_timeout_ms", "cache_size", "mmap_size"} {
 		if value, present := database[key]; present && value == nil {
 			t.Errorf("%q is present but null; an unanswered setting should be absent", key)
 		}
@@ -281,6 +283,7 @@ func TestDiagnosticsBundleCarriesWhatThePageStoppedShowing(t *testing.T) {
 // environment answers until the console saves, a horizon outside the bounds or a
 // missing field is refused, and an accepted change is audited with what it replaced.
 func TestDataRetentionIsAuditedAndStored(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startSystemTestServer(t)
 	url := baseURL + "/omc/api/v1/management/system/data-retention"
 
@@ -376,6 +379,7 @@ func TestDataRetentionIsAuditedAndStored(t *testing.T) {
 }
 
 func TestSystemInfoCPAServerIDDiscoveryAndFallback(t *testing.T) {
+	t.Parallel()
 	const (
 		endpointUUIDUpper = "20FB88E4-73AB-44DB-B5B5-4E7120BA3368"
 		endpointUUIDLower = "20fb88e4-73ab-44db-b5b5-4e7120ba3368"
@@ -436,7 +440,7 @@ func TestSystemInfoCPAServerIDDiscoveryAndFallback(t *testing.T) {
 			}))
 			t.Cleanup(cpaServer.Close)
 
-			db, err := repository.Open(context.Background(), fmt.Sprintf("file:mem_sys_id_%d?mode=memory&cache=shared", time.Now().UnixNano()))
+			db, err := repository.Open(context.Background(), apiMemoryDSN())
 			if err != nil {
 				t.Fatal(err)
 			}

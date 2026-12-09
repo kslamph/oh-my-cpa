@@ -1,0 +1,131 @@
+/* The body never scrolls (see the fixed-viewport shell in index.css), so the page is its own scroller.
+   Auto margins centre the column without pushing tall content past the top edge. */
+.error-page {
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 32px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.error-content {
+  width: min(100%, 720px);
+  min-width: 0;
+  margin: auto;
+}
+
+.brand-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.recovery-panel {
+  border-radius: var(--radius-xl);
+}
+
+/* Programmatic heading focus identifies the new page, not an interactive control. */
+.error-title:focus {
+  box-shadow: none !important;
+}
+
+.error-description {
+  margin: 12px 0 0;
+  color: var(--fg-2);
+  font-size: var(--text-body);
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.recovery-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.diagnostics {
+  min-width: 0;
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.message-label {
+  margin: 16px 0 8px;
+  color: var(--fg-2);
+  font-size: var(--text-body);
+}
+
+.diagnostic-code {
+  border: 0;
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.stack-details {
+  margin-top: 12px;
+  color: var(--fg-2);
+  font-size: var(--text-body);
+}
+
+.stack-details summary {
+  width: fit-content;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.stack-details[open] summary {
+  margin-bottom: 8px;
+}
+
+.recovery-hint {
+  margin: 16px 0 0;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+}
+
+@media (max-width: 640px) {
+  .error-page {
+    padding: 24px 16px;
+  }
+
+  .recovery-actions {
+    flex-direction: column;
+  }
+
+  .recovery-actions :global([data-slot='button']) {
+    width: 100%;
+    min-height: 44px;
+    height: auto;
+    white-space: normal;
+  }
+
+  .diagnostics :global(.panel-title) {
+    flex-wrap: wrap;
+  }
+
+  .diagnostics :global(.panel-title-extra [data-slot='button']),
+  .stack-details summary {
+    min-height: 44px;
+  }
+}

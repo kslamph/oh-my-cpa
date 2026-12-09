@@ -1,0 +1,150 @@
+.request-collapsible-header {
+  position: absolute;
+  top: 32px;
+  left: 32px;
+  right: 32px;
+  z-index: 3;
+  min-width: 0;
+}
+.request-collapsible-header > .request-header-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  contain: layout style;
+}
+.request-collapsible-header.is-collapsed {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.request-collapsible-header[data-fold-active] {
+  z-index: 1;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.request-stream[data-fold-active] {
+  will-change: transform;
+}
+.request-pagination {
+  border-bottom: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+}
+.request-pagination[data-fold-active] {
+  will-change: transform;
+}
+.req-expand-toggle-btn {
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.req-expand-toggle-btn:hover {
+  color: var(--fg);
+}
+.req-back-to-top-btn {
+  border: 0;
+  position: absolute;
+  right: 24px;
+  bottom: 60px;
+  z-index: 50;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-md);
+  color: var(--fg);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  animation: reqBackTopEnter var(--motion-base) var(--ease-standard) forwards;
+  transition: transform var(--motion-fast) var(--ease-standard),
+              background-color var(--motion-fast),
+              box-shadow var(--motion-fast),
+              color var(--motion-fast);
+}
+@keyframes reqBackTopEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+/* A docked selection takes the strip above the footer, so the button stands clear above it. */
+.request-stream-slot.has-selection-dock .req-back-to-top-btn {
+  bottom: 122px;
+}
+.req-back-to-top-btn:hover {
+  box-shadow: var(--shadow-raised);
+  color: var(--fg);
+}
+.req-back-to-top-btn:focus-visible {
+  box-shadow: var(--shadow-focus);
+}
+.req-back-to-top-btn.is-live {
+  color: var(--accent);
+}
+.req-back-to-top-btn.is-live .omc-icon {
+  color: var(--accent);
+}
+.req-back-to-top-btn:active {
+  transform: translateY(0);
+}
+.req-back-to-top-btn .omc-icon {
+  font-size: var(--text-caption);
+  color: var(--accent);
+  transition: transform var(--motion-fast) var(--ease-standard);
+}
+.req-back-to-top-btn:hover .omc-icon {
+  transform: translateY(-1.5px);
+}
+@media (max-width: 900px) {
+  .request-collapsible-header {
+    top: 24px;
+    left: 16px;
+    right: 16px;
+  }
+}
+@media (max-width: 640px) {
+  .request-collapsible-header {
+    top: 8px;
+    left: 12px;
+    right: 12px;
+  }
+  .request-stream[data-collapsed] {
+    border-top-color: transparent;
+  }
+  .request-pagination {
+    border-bottom: 0;
+    border-radius: 0;
+  }
+  .req-back-to-top-btn {
+    border: 0;
+    right: 12px;
+    bottom: 52px;
+    height: 28px;
+    padding: 0 8px;
+    font-size: var(--text-caption);
+    gap: 4px;
+    border-radius: var(--radius-md);
+  }
+  .request-stream-slot.has-selection-dock .req-back-to-top-btn {
+    bottom: 110px;
+  }
+}
+:root[data-reduced-motion='true'] {
+  .req-back-to-top-btn { border: 0; animation: none; }
+  .req-back-to-top-btn,
+  .req-back-to-top-btn .omc-icon { transition: none; }
+}

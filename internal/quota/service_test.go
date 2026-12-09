@@ -57,6 +57,7 @@ func (m *mockCPAClient) FetchPluginQuota(ctx context.Context, pluginID, authInde
 }
 
 func TestSSRFProtection(t *testing.T) {
+	t.Parallel()
 	svc := NewService(&mockCPAClient{})
 
 	// Malicious / internal / external arbitrary URLs should all be rejected
@@ -80,6 +81,7 @@ func TestSSRFProtection(t *testing.T) {
 }
 
 func TestServiceRefreshPreservesPreviousStateOnTransientError(t *testing.T) {
+	t.Parallel()
 	client := &mockCPAClient{
 		apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
 			return management.ApiCallResponse{}, errors.New("upstream gateway timeout 504")
@@ -133,6 +135,7 @@ func TestServiceRefreshPreservesPreviousStateOnTransientError(t *testing.T) {
 }
 
 func TestRecommendationEngine(t *testing.T) {
+	t.Parallel()
 	nowMS := time.Now().UnixMilli()
 
 	// 1. Cooldown active
@@ -202,6 +205,7 @@ const availableCodexResetCreditsJSON = `{"available_count":3,"credits":[
 ]}`
 
 func TestRedeemCodexCreditCallsConsumeEndpoint(t *testing.T) {
+	t.Parallel()
 	var calledURL string
 	var calledMethod string
 	var calledAuthIndex string
@@ -287,6 +291,7 @@ func TestRedeemCodexCreditCallsConsumeEndpoint(t *testing.T) {
 // A credential whose account id cannot be resolved still redeems: the account header
 // keeps the redemption aligned with the quota reads, it is not a precondition.
 func TestRedeemCodexCreditOmitsAccountHeaderWhenUnresolved(t *testing.T) {
+	t.Parallel()
 	var calledHeaders map[string]string
 
 	client := &mockCPAClient{
@@ -317,6 +322,7 @@ func TestRedeemCodexCreditOmitsAccountHeaderWhenUnresolved(t *testing.T) {
 // reset/already_redeemed code is an unknown outcome, and the operator refreshes
 // and decides instead of blindly spending another credit on retry.
 func TestRedeemCodexCreditRequiresUpstreamConfirmation(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct {
 		name    string
 		body    string
@@ -354,6 +360,7 @@ func TestRedeemCodexCreditRequiresUpstreamConfirmation(t *testing.T) {
 }
 
 func TestRedeemCodexCreditRejectsUnreadableOrUnusableBankWithoutConsuming(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct {
 		name    string
 		status  int
@@ -384,6 +391,7 @@ func TestRedeemCodexCreditRejectsUnreadableOrUnusableBankWithoutConsuming(t *tes
 }
 
 func TestRedeemCodexCreditSkipsUnusableCardsAndOrdersByExpiryThenGrant(t *testing.T) {
+	t.Parallel()
 	// Padded whitespace on the winning credit verifies selection normalizes
 	// status/ID the same way parseCodexResetCreditsSummary does.
 	const bank = `{"available_count":5,"credits":[
@@ -427,6 +435,7 @@ func TestRedeemCodexCreditSkipsUnusableCardsAndOrdersByExpiryThenGrant(t *testin
 }
 
 func TestRedeemCodexCreditHonorsExplicitCreditIDAndFailsClosedWhenUnavailable(t *testing.T) {
+	t.Parallel()
 	t.Run("redeems explicitly requested non-earliest credit", func(t *testing.T) {
 		var sentCreditID string
 		client := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
@@ -482,6 +491,7 @@ func TestRedeemCodexCreditHonorsExplicitCreditIDAndFailsClosedWhenUnavailable(t 
 }
 
 func TestRefreshCredentialQuotaAttachesClaudeResetGrants(t *testing.T) {
+	t.Parallel()
 	// The grants read is supplementary: it must use the grant program's query
 	// on the same usage endpoint, and its failure must not fail the refresh.
 	// No test here spends anything; the claim path does not exist.
@@ -529,6 +539,7 @@ func TestRefreshCredentialQuotaAttachesClaudeResetGrants(t *testing.T) {
 }
 
 func TestServiceAllProvidersContract(t *testing.T) {
+	t.Parallel()
 	calledURLs := make(map[string]bool)
 	calledHeaders := make(map[string]map[string]string)
 
@@ -707,6 +718,7 @@ func codexAuthFileWithStaleSnapshot() management.AuthFile {
 }
 
 func TestCodexRenewalPrefersLiveSubscriptionOverStaleSnapshot(t *testing.T) {
+	t.Parallel()
 	var subscriptionURL string
 	client := &mockCPAClient{
 		apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
@@ -759,6 +771,7 @@ func TestCodexRenewalPrefersLiveSubscriptionOverStaleSnapshot(t *testing.T) {
 }
 
 func TestCodexRenewalFallsBackToTaggedSnapshotWhenProbeFails(t *testing.T) {
+	t.Parallel()
 	client := &mockCPAClient{
 		apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
 			switch {
@@ -800,6 +813,7 @@ func TestCodexRenewalFallsBackToTaggedSnapshotWhenProbeFails(t *testing.T) {
 // The subscription endpoint answers 400 without account_id, so an unresolvable
 // account must skip the probe rather than issue a call that cannot succeed.
 func TestCodexRenewalSkipsProbeWithoutAccountID(t *testing.T) {
+	t.Parallel()
 	var probed bool
 	client := &mockCPAClient{
 		apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
@@ -831,6 +845,7 @@ func TestCodexRenewalSkipsProbeWithoutAccountID(t *testing.T) {
 // The subscription endpoint joins the allowlist, so the guarantee that matters is
 // that the entry cannot be used to reach another host or another endpoint.
 func TestCodexSubscriptionAllowlistEntryIsHostBound(t *testing.T) {
+	t.Parallel()
 	if !IsAllowedQuotaURL(CodexSubscriptionURL) {
 		t.Fatalf("%q is not allowed", CodexSubscriptionURL)
 	}
@@ -856,6 +871,7 @@ func TestCodexSubscriptionAllowlistEntryIsHostBound(t *testing.T) {
 // (wham/, api/oauth/, coding/v1/) are families and deliberately admit sub-paths, so
 // they are not listed here.
 func TestAllowlistEntriesEndAtAPathBoundary(t *testing.T) {
+	t.Parallel()
 	for _, badURL := range []string{
 		CodexSubscriptionURL + "-extra",
 		CodexSubscriptionURL + "/extra",
@@ -909,6 +925,7 @@ const codexUsageWithSubscription = `{
 // authoritative endpoint must still be probed: it reports the current billing
 // window, while the usage value has no verified provenance.
 func TestCodexRenewalProbesEvenWhenUsageSuppliesAnExpiry(t *testing.T) {
+	t.Parallel()
 	var probed bool
 	client := &mockCPAClient{
 		apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
@@ -953,6 +970,7 @@ func TestCodexRenewalProbesEvenWhenUsageSuppliesAnExpiry(t *testing.T) {
 // live subscription read, and must not be relabelled as the id_token snapshot it
 // did not come from.
 func TestCodexRenewalKeepsUsageExpiryUnlabeledWhenProbeFails(t *testing.T) {
+	t.Parallel()
 	client := &mockCPAClient{
 		apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
 			switch {
@@ -984,6 +1002,7 @@ func TestCodexRenewalKeepsUsageExpiryUnlabeledWhenProbeFails(t *testing.T) {
 // marker travels on the observation so the console can say what happened instead of asking for the
 // read that just came back empty.
 func TestUnpublishedReadingIsNotAnUnreadCredential(t *testing.T) {
+	t.Parallel()
 	nowMS := time.Now().UnixMilli()
 
 	marked := &NormalizedQuota{Status: QuotaStatusUnpublished}
@@ -1013,6 +1032,7 @@ func TestUnpublishedReadingIsNotAnUnreadCredential(t *testing.T) {
 }
 
 func TestRefreshMarksAReadThatPublishedNoWindow(t *testing.T) {
+	t.Parallel()
 	client := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
 		// A provider that answers, and publishes no window in the document it answers with.
 		return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(`{"config":{}}`)}, nil
@@ -1038,6 +1058,7 @@ func TestRefreshMarksAReadThatPublishedNoWindow(t *testing.T) {
 // Balances and extra usage come from the usage read: a failed profile read must
 // not drop them along with the plan label it would have supplied.
 func TestRefreshClaudeKeepsBalancesWithoutAProfile(t *testing.T) {
+	t.Parallel()
 	client := &mockCPAClient{apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
 		if strings.Contains(req.URL, "oauth/usage") && !strings.Contains(req.URL, "cedar_ember") {
 			return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(`{"five_hour":{"utilization":30},"iguana_necktie":{"utilization":10,"limit_dollars":50,"used_dollars":5,"remaining_dollars":45,"resets_at":null},"extra_usage":{"is_enabled":false}}`)}, nil
@@ -1054,6 +1075,7 @@ func TestRefreshClaudeKeepsBalancesWithoutAProfile(t *testing.T) {
 }
 
 func TestCodexResetCreditsErrorSurfacingAndAccountIDGuards(t *testing.T) {
+	t.Parallel()
 	if got := resolveCodexAccountID(management.AuthFile{Account: "owner@example.com"}); got != "" {
 		t.Fatalf("resolveCodexAccountID(email) = %q, want empty", got)
 	}
@@ -1093,6 +1115,7 @@ func TestCodexResetCreditsErrorSurfacingAndAccountIDGuards(t *testing.T) {
 }
 
 func TestRefreshClaudeResetGrantsPreservesPriorOnFailureAndSpacesRequest(t *testing.T) {
+	t.Parallel()
 	priorGrants := []ClaudeResetGrant{{ID: "grant-keep", Label: "Weekly", ResetsTotal: 2, ResetsLeft: 1}}
 	rem := 70.0
 	prior := &NormalizedQuota{
@@ -1157,6 +1180,7 @@ func TestRefreshClaudeResetGrantsPreservesPriorOnFailureAndSpacesRequest(t *test
 }
 
 func TestRefreshClaudeResetGrantsWithGateState(t *testing.T) {
+	t.Parallel()
 	file := management.AuthFile{AuthIndex: "cl-gate", Name: "claude.json", Type: "claude", Provider: "claude"}
 	rem := 70.0
 	stalePrior := &NormalizedQuota{
@@ -1324,7 +1348,105 @@ func TestRefreshClaudeResetGrantsWithGateState(t *testing.T) {
 	}
 }
 
+func TestRefreshClaudeQuotaUsesCPASnapshotOnlyWithoutLiveProfile(t *testing.T) {
+	t.Parallel()
+	var file, legacyFile management.AuthFile
+	for target, raw := range map[*management.AuthFile]string{
+		&file:       `{"auth_index":"claude","type":"claude","organization_type":"claude_team","rate_limit_tier":"default_claude_max_5x"}`,
+		&legacyFile: `{"auth_index":"claude","type":"claude"}`,
+	} {
+		if err := json.Unmarshal([]byte(raw), target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const canceledProfile = `{"organization":{"organization_type":"claude_team","rate_limit_tier":"default_claude_max_5x","subscription_status":"canceled"}}`
+	cachedFree, err := parseClaudeProfile([]byte(canceledProfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := &NormalizedQuota{Plan: cachedFree, Windows: []QuotaWindow{{ID: "five_hour"}}}
+	for _, tc := range []struct {
+		name          string
+		file          management.AuthFile
+		profileStatus int
+		profileBody   string
+		cached        *QuotaPlan
+		prior         *NormalizedQuota
+		fresh         bool
+		usageFails    bool
+		suppressPrior bool
+		wantPlan      string
+		wantObserved  bool
+	}{
+		{name: "failed profile uses CPA", file: file, profileStatus: 500, wantPlan: "team_premium"},
+		{name: "empty profile uses CPA", file: file, profileStatus: 200, profileBody: `{}`, wantPlan: "team_premium"},
+		{name: "canceled live profile overrides CPA", file: file, profileStatus: 200, profileBody: canceledProfile, wantPlan: "free", wantObserved: true},
+		{name: "canceled cached profile overrides CPA", file: file, cached: cachedFree, fresh: true, wantPlan: "free"},
+		{name: "post TTL cached profile overrides CPA", file: file, profileStatus: 500, cached: cachedFree, wantPlan: "free"},
+		{name: "cold start limited profile uses CPA", file: file, profileStatus: 429, wantPlan: "team_premium"},
+		{name: "read failure retains stored plan", file: file, prior: prior, profileStatus: 500, usageFails: true, wantPlan: "free"},
+		{name: "replacement read failure ignores stored plan", file: file, prior: prior, profileStatus: 500, usageFails: true, suppressPrior: true, wantPlan: "team_premium"},
+		{name: "old CPA leaves plan unknown", file: legacyFile, profileStatus: 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			client := &mockCPAClient{apiCallFunc: func(_ context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+				calls = append(calls, req.URL)
+				if req.URL == ClaudeProfileURL {
+					return management.ApiCallResponse{StatusCode: tc.profileStatus, Body: json.RawMessage(tc.profileBody)}, nil
+				}
+				if tc.usageFails {
+					return management.ApiCallResponse{StatusCode: 500, Body: json.RawMessage(`{}`)}, nil
+				}
+				return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(`{"five_hour":{"utilization":35}}`)}, nil
+			}}
+			svc := NewService(client)
+			res, err := svc.RefreshCredentialQuotaWith(context.Background(), tc.file, tc.prior, ReadOptions{
+				IsClaudeProfileFresh:       tc.fresh,
+				ClaudeProfilePlan:          tc.cached,
+				SuppressPriorClaudeProfile: tc.suppressPrior,
+				IsClaudeResetGrantsFresh:   true,
+				ClaudeResetGrants:          &ClaudeResetGrantsState{Observed: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var planType string
+			if res.Plan != nil {
+				planType = res.Plan.PlanType
+				if res.Plan.IsSubscriptionActive != nil {
+					t.Fatalf("unexpected subscription activation claim: %+v", res.Plan)
+				}
+			}
+			if planType != tc.wantPlan || res.ClaudeProfileObserved != tc.wantObserved {
+				t.Fatalf("plan = %+v, profile observed = %v, want %q/%v", res.Plan, res.ClaudeProfileObserved, tc.wantPlan, tc.wantObserved)
+			}
+			if tc.usageFails {
+				wantStatus := "stale"
+				if tc.suppressPrior {
+					wantStatus = "error"
+				}
+				if res.Status != wantStatus {
+					t.Fatalf("usage error status = %q, want %q", res.Status, wantStatus)
+				}
+			}
+			if tc.profileStatus == 429 && (res.RateLimit == nil || len(res.Windows) != 0 || len(calls) != 1 || calls[0] != ClaudeProfileURL) {
+				t.Fatalf("CPA plan must not hide rate limiting or send a usage call: rate limit = %+v, windows = %+v, calls = %v", res.RateLimit, res.Windows, calls)
+			}
+			if tc.fresh && (len(calls) != 1 || calls[0] != ClaudeUsageURL) {
+				t.Fatalf("fresh profile should skip the profile call, got %v", calls)
+			}
+		})
+	}
+	svc := NewService(nil)
+	deferred := svc.DeferredReading(file, prior, time.Now().Add(time.Minute))
+	if deferred.Plan == nil || deferred.Plan.PlanType != "free" {
+		t.Fatalf("deferred plan = %+v, want the stored Free plan", deferred.Plan)
+	}
+}
+
 func TestRefreshClaudeProfilePlanWithGateState(t *testing.T) {
+	t.Parallel()
 	file := management.AuthFile{AuthIndex: "cl-profile-gate", Name: "claude.json", Type: "claude", Provider: "claude"}
 
 	// CloneClaudeProfilePlan rejects untyped plans, deep-copies pointer metadata, and omits usage-only fields.
@@ -1642,4 +1764,199 @@ func TestRefreshClaudeProfilePlanWithGateState(t *testing.T) {
 		t.Fatalf("suppressed live-profile usage-fail = status:%q observed_at_ms:%d windows:%d observed:%v err:%q plan:%+v, want error observed=true ultra with no prior windows/time/usage fields",
 			suppressedLiveProfileUsageFail.Status, suppressedLiveProfileUsageFail.ObservedAtMS, len(suppressedLiveProfileUsageFail.Windows), suppressedLiveProfileUsageFail.ClaudeProfileObserved, suppressedLiveProfileUsageFail.Error, suppressedLiveProfileUsageFail.Plan)
 	}
+}
+
+func TestIndependentPoolQuotaEvaluationPolicy(t *testing.T) {
+	t.Parallel()
+	nowMS := time.Now().UnixMilli()
+	pct := func(v float64) *float64 { return &v }
+	agWindow := func(group, bucket string, remaining float64) QuotaWindow {
+		return QuotaWindow{
+			ID:               "ag_" + group + "_" + bucket,
+			Label:            group + " · " + bucket,
+			Scope:            "group",
+			RemainingPercent: pct(remaining),
+		}
+	}
+
+	t.Run("antigravity keeps credential serving when only Claude and GPT is exhausted", func(t *testing.T) {
+		q := &NormalizedQuota{
+			Provider: "antigravity",
+			Windows: []QuotaWindow{
+				agWindow("Gemini Models", "5小时限制 (5-Hour)", 26),
+				agWindow("Gemini Models", "每周限制 (Weekly)", 82),
+				agWindow("Claude and GPT models", "5小时限制 (5-Hour)", 0),
+				agWindow("Claude and GPT models", "每周限制 (Weekly)", 50),
+			},
+		}
+		EvaluateStatusAndRecommendation(q, nowMS)
+		if q.Status != "warning" {
+			t.Fatalf("status = %q, want warning (partial exhaustion)", q.Status)
+		}
+		if len(q.ExhaustedPools) != 1 || q.ExhaustedPools[0] != "Claude and GPT models" {
+			t.Fatalf("exhausted_pools = %v, want [Claude and GPT models]", q.ExhaustedPools)
+		}
+		if q.Recommendation.Status != "warning" || q.Recommendation.Priority != "low" || q.Recommendation.Action != "none" {
+			t.Fatalf("recommendation = %+v, want low-priority warning", q.Recommendation)
+		}
+	})
+
+	t.Run("antigravity reports medium priority when surviving pool is also below 20%", func(t *testing.T) {
+		q := &NormalizedQuota{
+			Type: "antigravity",
+			Windows: []QuotaWindow{
+				agWindow("Gemini Models", "5小时限制 (5-Hour)", 15),
+				agWindow("Claude and GPT models", "5小时限制 (5-Hour)", 0),
+			},
+		}
+		EvaluateStatusAndRecommendation(q, nowMS)
+		if q.Status != "warning" || q.Recommendation.Priority != "medium" || len(q.ExhaustedPools) != 1 {
+			t.Fatalf("status=%q priority=%q exhausted_pools=%v", q.Status, q.Recommendation.Priority, q.ExhaustedPools)
+		}
+	})
+
+	t.Run("antigravity supports three groups when one remains available", func(t *testing.T) {
+		q := &NormalizedQuota{
+			Provider: "antigravity",
+			Windows: []QuotaWindow{
+				agWindow("Gemini Models", "5小时限制 (5-Hour)", 0),
+				agWindow("Claude and GPT models", "5小时限制 (5-Hour)", 0),
+				agWindow("Gemini 4 Argon", "每周限制 (Weekly)", 50),
+			},
+		}
+		EvaluateStatusAndRecommendation(q, nowMS)
+		if q.Status != "warning" {
+			t.Fatalf("status = %q, want warning while Gemini 4 Argon remains", q.Status)
+		}
+		if len(q.ExhaustedPools) != 2 || q.ExhaustedPools[0] != "Gemini Models" || q.ExhaustedPools[1] != "Claude and GPT models" {
+			t.Fatalf("exhausted_pools = %v", q.ExhaustedPools)
+		}
+	})
+
+	t.Run("antigravity marks credential exhausted only when every group is at 0%", func(t *testing.T) {
+		q := &NormalizedQuota{
+			Provider: "antigravity",
+			Windows: []QuotaWindow{
+				agWindow("Gemini Models", "5小时限制 (5-Hour)", 0),
+				agWindow("Gemini Models", "每周限制 (Weekly)", 82),
+				agWindow("Claude and GPT models", "5小时限制 (5-Hour)", 0),
+				agWindow("Claude and GPT models", "每周限制 (Weekly)", 50),
+			},
+		}
+		EvaluateStatusAndRecommendation(q, nowMS)
+		if q.Status != "exhausted" {
+			t.Fatalf("status = %q, want exhausted when all pools are 0%%", q.Status)
+		}
+		if len(q.ExhaustedPools) != 0 {
+			t.Fatalf("exhausted_pools = %v, want nil when fully exhausted", q.ExhaustedPools)
+		}
+	})
+
+	t.Run("antigravity clears stale ExhaustedPools when pools recover or cooldown takes over", func(t *testing.T) {
+		q := &NormalizedQuota{
+			Provider:       "antigravity",
+			ExhaustedPools: []string{"Claude and GPT models"},
+			Windows: []QuotaWindow{
+				agWindow("Gemini Models", "5小时限制 (5-Hour)", 100),
+				agWindow("Claude and GPT models", "5小时限制 (5-Hour)", 80),
+			},
+		}
+		EvaluateStatusAndRecommendation(q, nowMS)
+		if q.Status != "healthy" || len(q.ExhaustedPools) != 0 {
+			t.Fatalf("healthy recovery = status:%q exhausted_pools:%v", q.Status, q.ExhaustedPools)
+		}
+		q.ActiveCooldown = &ActiveCooldown{IsActive: true, Reason: "rate limited"}
+		q.ExhaustedPools = []string{"stale"}
+		EvaluateStatusAndRecommendation(q, nowMS)
+		if q.Status != "cooldown" || len(q.ExhaustedPools) != 0 {
+			t.Fatalf("cooldown override = status:%q exhausted_pools:%v", q.Status, q.ExhaustedPools)
+		}
+	})
+
+	t.Run("antigravity does not treat an unreadable independent pool as exhausted", func(t *testing.T) {
+		q := &NormalizedQuota{
+			Provider: "antigravity",
+			Windows: []QuotaWindow{
+				agWindow("Gemini Models", "5小时限制 (5-Hour)", 0),
+				{ID: "ag_claude_5h", Label: "Claude and GPT models · 5小时限制 (5-Hour)", Scope: "group", RemainingPercent: nil},
+			},
+		}
+		eval := EvaluateWindowPools(q)
+		if eval.IsAllExhausted {
+			t.Fatalf("IsAllExhausted = true, want false when Claude/GPT pool has no readable remainder: %+v", eval)
+		}
+		if !eval.IsPartiallyExhausted || len(eval.ExhaustedPools) != 1 || eval.ExhaustedPools[0] != "Gemini Models" {
+			t.Fatalf("eval = %+v, want partial exhaustion on Gemini Models only", eval)
+		}
+		EvaluateStatusAndRecommendation(q, nowMS)
+		if q.Status != "warning" {
+			t.Fatalf("status = %q, want warning while Claude/GPT remainder is unknown", q.Status)
+		}
+		if len(q.ExhaustedPools) != 1 || q.ExhaustedPools[0] != "Gemini Models" {
+			t.Fatalf("exhausted_pools = %v, want [Gemini Models]", q.ExhaustedPools)
+		}
+
+		// A surviving pool that still has an unstated window (100% + nil) must also stay
+		// in the unknown-capacity recommendation branch rather than claiming normal use.
+		incompleteSurviving := &NormalizedQuota{
+			Provider: "antigravity",
+			Windows: []QuotaWindow{
+				agWindow("Claude and GPT models", "5小时限制 (5-Hour)", 0),
+				agWindow("Gemini Models", "5小时限制 (5-Hour)", 100),
+				{ID: "ag_gem_7d", Label: "Gemini Models · 每周限制 (Weekly)", Scope: "group", RemainingPercent: nil},
+			},
+		}
+		EvaluateStatusAndRecommendation(incompleteSurviving, nowMS)
+		if incompleteSurviving.Status != "warning" {
+			t.Fatalf("status = %q, want warning", incompleteSurviving.Status)
+		}
+		if !strings.Contains(incompleteSurviving.Recommendation.Reason, "余量未知") {
+			t.Fatalf("reason = %q, want unknown-capacity wording when surviving pool has nil window", incompleteSurviving.Recommendation.Reason)
+		}
+	})
+
+	t.Run("default all-required providers still exhaust on any 0% window", func(t *testing.T) {
+		q := &NormalizedQuota{
+			Provider: "codex",
+			Windows: []QuotaWindow{
+				{ID: "five_hour", Scope: "standard", RemainingPercent: pct(0)},
+				{ID: "weekly", Scope: "standard", RemainingPercent: pct(80)},
+			},
+		}
+		EvaluateStatusAndRecommendation(q, nowMS)
+		if q.Status != "exhausted" || len(q.ExhaustedPools) != 0 {
+			t.Fatalf("codex status = %q exhausted_pools = %v, want exhausted", q.Status, q.ExhaustedPools)
+		}
+	})
+
+	t.Run("policy registry supports adding or removing provider policies cleanly", func(t *testing.T) {
+		q := &NormalizedQuota{
+			Provider: "custom-plugin",
+			Windows: []QuotaWindow{
+				agWindow("Alpha", "5h", 0),
+				agWindow("Beta", "5h", 90),
+			},
+		}
+		// Unregistered provider falls back to all_required.
+		if eval := EvaluateWindowPoolsWithPolicy(q, resolveQuotaEvaluationPolicyFrom(q, quotaEvaluationPolicies)); !eval.IsAllExhausted {
+			t.Fatalf("unregistered provider = %+v, want all_required exhaustion", eval)
+		}
+		// Adding one policy entry switches the provider to independent pools.
+		extended := append([]QuotaEvaluationPolicy(nil), quotaEvaluationPolicies...)
+		extended = append(extended, QuotaEvaluationPolicy{
+			Provider: "custom-plugin",
+			Mode:     QuotaPoolModeIndependentPools,
+			PoolOf:   GroupScopeQuotaPool,
+		})
+		eval := EvaluateWindowPoolsWithPolicy(q, resolveQuotaEvaluationPolicyFrom(q, extended))
+		if eval.IsAllExhausted || !eval.IsPartiallyExhausted || len(eval.ExhaustedPools) != 1 || eval.ExhaustedPools[0] != "Alpha" {
+			t.Fatalf("registered provider = %+v, want partial exhaustion on Alpha", eval)
+		}
+		// Removing antigravity from a custom slice reverts it cleanly to all_required.
+		ag := &NormalizedQuota{Provider: "antigravity", Windows: q.Windows}
+		reverted := EvaluateWindowPoolsWithPolicy(ag, resolveQuotaEvaluationPolicyFrom(ag, nil))
+		if !reverted.IsAllExhausted || reverted.IsPartiallyExhausted {
+			t.Fatalf("without policy entry = %+v, want all_required fallback", reverted)
+		}
+	})
 }

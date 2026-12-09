@@ -143,6 +143,10 @@ func (h *Handler) operationsService() *operations.Service {
 			"management-oauth-excluded-models",
 		)
 	}}
+	service.SkipQuotaAutoPause = h.cfg.IsDemoMode
+	if !h.cfg.IsDemoMode {
+		service.OnQuotaAutoPauseSync = h.recordOperationsAutoPauseSync
+	}
 	service.ModelSquareProvenance = h.cachedModelSquareProvenance
 	service.ListProviders = func(ctx context.Context) ([]operations.Provider, error) {
 		client, err := h.capabilityClient(ctx)
@@ -247,7 +251,7 @@ func (h *Handler) operationsService() *operations.Service {
 				if err != nil {
 					return operations.Quota{}, err
 				}
-				if err = h.persistNormalizedQuotaSnapshot(ctx, value); err != nil {
+				if err = h.persistNormalizedQuotaSnapshotForFile(ctx, file, value); err != nil {
 					return operations.Quota{}, err
 				}
 				h.attachQuotaCapacity(ctx, value, h.now().UnixMilli())
@@ -470,6 +474,32 @@ func (h *Handler) operationsService() *operations.Service {
 			return outcome, errors.New("write_busy")
 		}
 		return outcome, err
+	}
+	service.ReleaseSessionAffinity = func(ctx context.Context, selector management.SessionAffinityReleaseSelector) (operations.SessionAffinityReleaseOutcome, error) {
+		client, err := h.capabilityClient(ctx)
+		if err != nil {
+			return operations.SessionAffinityReleaseOutcome{}, err
+		}
+		// The capability executor owns the audit of an Agent operation.
+		outcome, err := h.releaseSessionAffinity(ctx, client, selector, func(string, string, string, string, map[string]any) error { return nil })
+		if err != nil {
+			var refusal *providerWriteError
+			if errors.As(err, &refusal) {
+				switch refusal.code {
+				case "invalid_parameters":
+					return operations.SessionAffinityReleaseOutcome{}, errors.New("invalid_parameters")
+				case sessionAffinityCredentialNotFoundCode:
+					return operations.SessionAffinityReleaseOutcome{}, errors.New("resource_missing")
+				case sessionAffinityUnsupportedCode:
+					return operations.SessionAffinityReleaseOutcome{}, errors.New("capability_unavailable")
+				}
+			}
+			if errors.Is(err, errProviderWriteBusy) {
+				return operations.SessionAffinityReleaseOutcome{}, errors.New("write_busy")
+			}
+			return operations.SessionAffinityReleaseOutcome{}, mapAgentProviderError(err)
+		}
+		return outcome, nil
 	}
 	h.bindProviderOperations(service)
 	h.bindWarmupOperations(service)

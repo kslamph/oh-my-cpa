@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/oh-my-cpa/oh-my-cpa/internal/cpa/management"
 )
 
 type RawClaudeWindow struct {
@@ -349,7 +351,13 @@ func ParseClaudeUsage(raw []byte, nowMS int64) ([]QuotaWindow, *QuotaExtraUsage,
 	var extraUsage *QuotaExtraUsage
 	if eu := payload.ExtraUsage; eu != nil && eu.IsEnabled != nil {
 		monLim, _ := toInt64(eu.MonthlyLimit)
+		if monLim < 0 {
+			monLim = 0
+		}
 		usedCreds, _ := toInt64(eu.UsedCredits)
+		if usedCreds < 0 {
+			usedCreds = 0
+		}
 		var utilPct *float64
 		if u, ok := toFloat(eu.Utilization); ok {
 			clamped := clamp(u, 0, 100)
@@ -532,6 +540,32 @@ func parseClaudeProfile(raw []byte) (*QuotaPlan, error) {
 		return claudeFreePlan(), nil
 	}
 	return nil, errors.New("claude profile payload has no subscription evidence")
+}
+
+// claudeSnapshotPlan uses the two recognized CPA hints without treating them
+// as a live profile or inferring account flags or subscription status.
+func claudeSnapshotPlan(file management.AuthFile) *QuotaPlan {
+	orgType, tier := file.SafeClaudePlanMetadata()
+	org := &RawClaudeProfileOrg{OrganizationType: orgType, RateLimitTier: tier}
+	if plan := resolveClaudeOrgPlan(org); plan != nil {
+		return plan
+	}
+	if plan := resolveClaudeConsumerPlan(nil, org); plan != nil {
+		return plan
+	}
+	if tier == "default_claude_ai" {
+		return claudeFreePlan()
+	}
+	return nil
+}
+
+// withClaudeSnapshotPlan fills in an unknown identity without replacing an
+// observed profile or changing the usage data from the current or stale read.
+func withClaudeSnapshotPlan(plan *QuotaPlan, file management.AuthFile) *QuotaPlan {
+	if plan != nil && plan.PlanType != "" {
+		return plan
+	}
+	return ApplyClaudeProfileIdentity(plan, claudeSnapshotPlan(file))
 }
 
 func hasExplicitClaudeFreeEvidence(account *rawClaudeProfileStrictAccount, org *RawClaudeProfileOrg) bool {

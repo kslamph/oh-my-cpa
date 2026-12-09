@@ -26,11 +26,13 @@ import (
 	"github.com/oh-my-cpa/oh-my-cpa/internal/exchangerate"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/outbound"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/pricing"
+	"github.com/oh-my-cpa/oh-my-cpa/internal/ranking"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/refresh"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/release"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/repository"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/timezone"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/updater"
+	"github.com/oh-my-cpa/oh-my-cpa/internal/usage"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/usage/ingest"
 )
 
@@ -52,6 +54,7 @@ type App struct {
 	// pricing keeps model prices fresh from OpenRouter; nil-safe service.
 	pricing       *pricing.Service
 	exchangeRates *exchangerate.Service
+	ranking       *ranking.Service
 	// release observes both products' published versions. It is nil in demo mode,
 	// where nothing may leave the process at all.
 	release *release.Service
@@ -177,6 +180,10 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, 
 	}
 	db, err := repository.Open(ctx, cfg.DatabasePath,
 		repository.WithMigrationBackup(cipher, filepath.Join(dataDir, "backups"), 5),
+		repository.WithSQLiteTuning(repository.SQLiteTuning{
+			CacheSizeMB: cfg.SQLite.CacheSizeMB,
+			MmapSizeMB:  cfg.SQLite.MmapSizeMB,
+		}),
 	)
 	if err != nil {
 		return nil, wrapDataDirError(dataDir, err)
@@ -251,6 +258,30 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, 
 	if err != nil {
 		db.Close()
 		return nil, err
+	}
+
+	var rankingService *ranking.Service
+	if !cfg.IsDemoMode {
+		hasUsagePipeline := pipeline != nil && pipeline.Runner() != nil
+		rankingService, err = ranking.NewService(ranking.Options{
+			Repo:       repo,
+			Cipher:     cipher,
+			Transport:  outboundTransport,
+			Logger:     logger,
+			InstanceID: "default",
+			ServiceURL: cfg.RankingServiceURL,
+			ResolveServerID: func(resolveCtx context.Context) (string, error) {
+				return resolveDefaultCPAServerID(resolveCtx, repo, cipher, cfg)
+			},
+			IsIngestActive: func() bool {
+				return hasUsagePipeline && cfg.Usage.Enabled && !strings.EqualFold(strings.TrimSpace(cfg.Usage.Mode), string(ingest.ModeOff))
+			},
+		})
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("configure ranking service (OMCPA_RANKING_SERVICE_URL): %w", err)
+		}
+		handler.SetRanking(rankingService)
 	}
 	if pipeline != nil && pipeline.Runner() != nil {
 		pipeline.Runner().SetRefreshHandler(pricingService.NotifyModelsChanged)
@@ -359,8 +390,17 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, 
 		refreshScheduler = refresh.New(logger)
 		refreshScheduler.Add(refresh.Task{Name: "pricing_sync", Run: pricingService.Run})
 		refreshScheduler.Add(refresh.Task{Name: "exchange_rates", Run: exchangeRateService.Run, Wake: exchangeRateService.Wake})
+		refreshScheduler.AddPeriodic(refresh.PeriodicConfig{
+			Name: "chinese_holiday_calendar", RunOnStart: true,
+			Interval: func(context.Context) time.Duration { return pricing.ChinaHolidayRefreshInterval },
+			Run:      handler.RefreshChineseHolidays,
+		})
+		if rankingService != nil {
+			refreshScheduler.Add(refresh.Task{Name: "ranking_reporter", Run: rankingService.Run, Wake: rankingService.Wake})
+		}
 		refreshScheduler.Add(refresh.Task{Name: "model_provenance", Run: handler.RunModelSquareProvenance})
 		refreshScheduler.Add(refresh.Task{Name: "quota_auto_refresh", Run: handler.RunQuotaAutoRefresh})
+		refreshScheduler.Add(refresh.Task{Name: "provider_balance_auto_refresh", Run: handler.RunProviderBalanceAutoRefresh})
 		if releaseService != nil && cfg.Release.Enabled {
 			updatePolicy := func(ctx context.Context) release.UpdateCheckSettings {
 				raw, isStored, err := repo.GetPreference(ctx, repository.PreferenceUpdateCheck)
@@ -402,6 +442,7 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, 
 
 		pricing:          pricingService,
 		exchangeRates:    exchangeRateService,
+		ranking:          rankingService,
 		release:          releaseService,
 		refreshScheduler: refreshScheduler,
 		maintenance:      maintenanceService,
@@ -433,6 +474,39 @@ func (u usageUpstream) PopUsageQueue(ctx context.Context, count int) ([]string, 
 
 func (u usageUpstream) UsageQueueJSON(ctx context.Context, count int) ([]string, error) {
 	return u.client.UsageQueueJSON(ctx, count)
+}
+
+func resolveDefaultCPAServerID(ctx context.Context, repo *repository.Repository, cipher *crypto.Cipher, cfg config.Config) (string, error) {
+	instance, err := repo.GetInstance(ctx, "default")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(instance.BaseURL) == "" {
+		return "", nil
+	}
+	key, err := cipher.Decrypt(instance.ManagementKeyCiphertext, instance.ManagementKeyNonce)
+	if err != nil {
+		return "", fmt.Errorf("decrypt CPA management key: %w", err)
+	}
+	defer func() {
+		for i := range key {
+			key[i] = 0
+		}
+	}()
+	client, err := management.NewClient(instance.BaseURL, string(key), cfg.RequestTimeout, cfg.TLSSkipVerify)
+	if err != nil {
+		return "", err
+	}
+	identity, _, err := client.ServerID(ctx)
+	if err != nil {
+		// Only accept deployment identities from authenticated CPA responses;
+		// never trust X-CPA-SERVER-ID carried on failed/unauthenticated responses.
+		if management.IsMissingCapability(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return identity.ServerID, nil
 }
 
 // cpaModelLister satisfies pricing.ModelLister by discovering all models and
@@ -483,6 +557,23 @@ func (l *cpaModelLister) ListConfiguredModelSnapshot(ctx context.Context) (prici
 	return pricing.ModelCatalogSnapshot{Models: snapshot.Models, Providers: providers}, nil
 }
 
+type autoPauseErrorSink struct {
+	store   *repository.Repository
+	handler *api.Handler
+}
+
+func (s *autoPauseErrorSink) CaptureErrorEvent(ctx context.Context, instanceID, raw string, observedAt time.Time) error {
+	if err := s.store.CaptureErrorEvent(ctx, instanceID, raw, observedAt); err != nil {
+		return err
+	}
+	if s.handler != nil && (strings.Contains(raw, "429") || strings.Contains(raw, "exceeded")) {
+		if ev, err := usage.DecodeErrorEvent(raw, instanceID, observedAt); err == nil {
+			s.handler.HandleIngestedErrorEvent(ev.AuthIndex, ev.StatusCode, ev.QuotaExceeded, ev.TimestampMS)
+		}
+	}
+	return nil
+}
+
 // buildUsagePipeline wires capture and decode over the default CPA instance. It is
 // intentionally skipped, not failed, when CPA is not configured: the UI must still
 // boot and explain what is missing. Maintenance is built and run by the caller in
@@ -502,7 +593,11 @@ func buildUsagePipeline(cfg config.Config, repo *repository.Repository, handler 
 	if err != nil {
 		return nil, fmt.Errorf("build CPA usage client: %w", err)
 	}
-	runner, err := ingest.NewRunner("default", usageUpstream{client}, repo, repo, logger, ingest.Config{
+	var errorSink ingest.ErrorSink = repo
+	if !cfg.IsDemoMode && handler != nil {
+		errorSink = &autoPauseErrorSink{store: repo, handler: handler}
+	}
+	runner, err := ingest.NewRunner("default", usageUpstream{client}, repo, errorSink, logger, ingest.Config{
 		Mode:            ingest.Mode(cfg.Usage.Mode),
 		IdleInterval:    cfg.Usage.IdleInterval,
 		MaxIdleInterval: cfg.Usage.MaxIdleInterval,
@@ -519,6 +614,9 @@ func buildUsagePipeline(cfg config.Config, repo *repository.Repository, handler 
 	pipeline, err := ingest.NewPipeline(runner, processor, maintenance, repo)
 	if err != nil {
 		return nil, fmt.Errorf("build usage pipeline: %w", err)
+	}
+	if !cfg.IsDemoMode && handler != nil {
+		processor.SetEventHandler(handler.HandleIngestedUsageEvents)
 	}
 	handler.SetUsagePipeline(pipeline)
 	return pipeline, nil
@@ -656,6 +754,7 @@ func (a *App) Run(ctx context.Context) error {
 	shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	a.handler.CloseBrowserRuns()
+	a.handler.CloseAutoPause()
 	a.handler.CloseUpdateWatchers()
 	// Event streams never go idle, so they are ended before Shutdown waits on connections.
 	a.handler.CloseUpdateStreams()
@@ -695,6 +794,7 @@ func (a *App) Close() error {
 		return nil
 	}
 	a.handler.CloseBrowserRuns()
+	a.handler.CloseAutoPause()
 	a.handler.CloseUpdateWatchers()
 	a.handler.CloseUpdateStreams()
 	closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)

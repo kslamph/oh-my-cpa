@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -30,6 +31,8 @@ type fakeStore struct {
 	stateKnown    bool
 	reviews       map[string]string
 	observed      map[string]ObservedModel
+	listPrices    []ListPriceRecord
+	listPricesAt  int64
 }
 
 func newFakeStore(models ...string) *fakeStore {
@@ -1066,5 +1069,1064 @@ func TestObservedExecutionModelsArePriceableScopedAndSynced(t *testing.T) {
 	}
 	if row, _ := store.price("gemini-4-hydrogen-high"); row.PromptPricePer1M != 2.25 {
 		t.Fatalf("linked observed model was not refreshed by sync: %+v", row)
+	}
+}
+
+type fakeEndpointFetcher struct {
+	mu         sync.Mutex
+	catalog    Catalog
+	updates    map[string]UpstreamModel
+	errs       map[string]error
+	calls      []string
+	listPrices *ListPriceCatalog
+	listCalls  int
+	listErr    error
+}
+
+func (f *fakeEndpointFetcher) FetchListPrices(context.Context) (ListPriceCatalog, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listCalls++
+	if f.listErr != nil {
+		return ListPriceCatalog{}, f.listErr
+	}
+	if f.listPrices == nil {
+		return ListPriceCatalog{}, nil
+	}
+	return *f.listPrices, nil
+}
+
+func (f *fakeEndpointFetcher) Fetch(context.Context) (Catalog, error) {
+	return f.catalog, nil
+}
+
+func (f *fakeEndpointFetcher) FetchModelEndpoints(_ context.Context, model UpstreamModel) (UpstreamModel, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, model.ID)
+	if err := f.errs[model.ID]; err != nil {
+		return model, false, err
+	}
+	if updated, ok := f.updates[model.ID]; ok {
+		return updated, true, nil
+	}
+	return model, false, nil
+}
+
+func (s *fakeStore) ReplaceListPriceCatalog(_ context.Context, records []ListPriceRecord, fetchedAtMS int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listPrices = append([]ListPriceRecord(nil), records...)
+	s.listPricesAt = fetchedAtMS
+	return nil
+}
+
+func (s *fakeStore) ListListPriceCatalog(context.Context) ([]ListPriceRecord, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]ListPriceRecord(nil), s.listPrices...), s.listPricesAt, nil
+}
+
+func (s *fakeStore) UpdateUpstreamCatalogModel(_ context.Context, model UpstreamModel) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.upstream {
+		if s.upstream[i].ID == model.ID {
+			s.upstream[i] = model
+			return nil
+		}
+	}
+	return nil
+}
+
+func TestSyncEnrichesMatchedAndSuggestedEndpointsWithoutFetchingWholeCatalog(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("deepseek-v4.1-flash", "kimi-k3.1-pro-high", "glm-5.4")
+	baseCatalog := NewCatalog([]UpstreamModel{
+		{ID: "deepseek/deepseek-v4.1-flash", Author: "deepseek", Name: "DeepSeek V4.1 Flash", PromptPricePer1M: 0.051, CompletionPer1M: 0.48, CacheReadPer1M: 0.018, CacheWritePer1M: 0.051},
+		{ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro", PromptPricePer1M: 0.2403, CompletionPer1M: 8.1523, CacheReadPer1M: 0.2, CacheWritePer1M: 0.2403},
+		{ID: "z-ai/glm-5.4", Author: "z-ai", Name: "GLM 5.4", PromptPricePer1M: 1.2, CompletionPer1M: 4.0, CacheReadPer1M: 0.1, CacheWritePer1M: 1.2},
+		{ID: "unused/never-configured", Author: "unused", Name: "Unused Model", PromptPricePer1M: 9.9, CompletionPer1M: 19.9},
+	}, time.Now())
+	fetcher := &fakeEndpointFetcher{
+		catalog: baseCatalog,
+		updates: map[string]UpstreamModel{
+			"deepseek/deepseek-v4.1-flash": {
+				ID: "deepseek/deepseek-v4.1-flash", Author: "deepseek", Name: "DeepSeek V4.1 Flash",
+				PromptPricePer1M: 0.3, CompletionPer1M: 1.2, CacheReadPer1M: 0.03, CacheWritePer1M: 0.3,
+				EndpointProvider: "Together", EndpointTag: "together",
+			},
+			"moonshotai/kimi-k3.1-pro": {
+				ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro",
+				PromptPricePer1M: 2.0, CompletionPer1M: 10.0, CacheReadPer1M: 0.2, CacheWritePer1M: 2.0,
+				EndpointProvider: "Moonshot AI", EndpointTag: "moonshotai/mxfp4",
+			},
+		},
+		// A single endpoint failure must fall back cleanly to the model-level catalog entry.
+		errs: map[string]error{"z-ai/glm-5.4": errors.New("temporary 503")},
+	}
+	svc := NewService(store, fetcher, nil)
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only matched + top-suggested models are queried; the unused catalog model is never fetched.
+	sort.Strings(fetcher.calls)
+	wantCalls := []string{"deepseek/deepseek-v4.1-flash", "moonshotai/kimi-k3.1-pro", "z-ai/glm-5.4"}
+	if strings.Join(fetcher.calls, ",") != strings.Join(wantCalls, ",") {
+		t.Fatalf("endpoint calls = %v, want %v", fetcher.calls, wantCalls)
+	}
+
+	ds, _ := store.price("deepseek-v4.1-flash")
+	if ds.PromptPricePer1M != 0.3 || ds.CompletionPer1M != 1.2 || ds.EndpointProvider != "Together" || ds.EndpointTag != "together" {
+		t.Fatalf("deepseek-v4.1-flash price = %+v", ds)
+	}
+	glm, _ := store.price("glm-5.4")
+	if glm.PromptPricePer1M != 1.2 || glm.EndpointProvider != "" {
+		t.Fatalf("failed endpoint lookup must fall back to catalog price: %+v", glm)
+	}
+
+	// Suggestions and AutomaticMatch read the enriched snapshot from storage.
+	suggestions, err := svc.Suggestions(ctx, "kimi-k3.1-pro-high", 2)
+	if err != nil || len(suggestions) == 0 || suggestions[0].PromptPricePer1M != 2.0 || suggestions[0].EndpointProvider != "Moonshot AI" {
+		t.Fatalf("enriched suggestion = %+v (%v)", suggestions, err)
+	}
+	match, ok, err := svc.AutomaticMatch(ctx, "deepseek-v4.1-flash")
+	if err != nil || !ok || match.Model.PromptPricePer1M != 0.3 || match.Model.EndpointProvider != "Together" {
+		t.Fatalf("AutomaticMatch = %+v ok=%v err=%v", match, ok, err)
+	}
+}
+
+func TestSyncDropsStoredResellerRateInFavourOfCatalogPrice(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("deepseek-v4-flash")
+	// What an earlier sync stored for this model: a reseller endpoint rate that had
+	// already overwritten the model-level price in the catalog row.
+	store.upstream = []UpstreamModel{{
+		ID: "deepseek/deepseek-v4-flash", Author: "deepseek", Name: "DeepSeek V4 Flash 0423",
+		PromptPricePer1M: 0.138, CompletionPer1M: 0.275, CacheReadPer1M: 0.028, CacheWritePer1M: 0.138,
+		EndpointProvider: "Venice", EndpointTag: "venice",
+	}}
+	fetcher := &fakeEndpointFetcher{catalog: NewCatalog([]UpstreamModel{{
+		ID: "deepseek/deepseek-v4-flash", Author: "deepseek", Name: "DeepSeek V4 Flash 0423",
+		PromptPricePer1M: 0.09, CompletionPer1M: 0.18, CacheReadPer1M: 0.018, CacheWritePer1M: 0.09,
+	}}, time.Now())}
+	svc := NewService(store, fetcher, nil)
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A successful lookup that finds no official host republishes the model's own
+	// price instead of carrying the stored reseller rate forward.
+	price, found := store.price("deepseek-v4-flash")
+	if !found || price.PromptPricePer1M != 0.09 || price.CompletionPer1M != 0.18 || price.CacheReadPer1M != 0.018 || price.EndpointProvider != "" || price.EndpointTag != "" {
+		t.Fatalf("stored reseller rate survived the sync: %+v", price)
+	}
+	if catalog, err := store.ListUpstreamCatalog(ctx); err != nil || len(catalog) != 1 || catalog[0].EndpointProvider != "" || catalog[0].PromptPricePer1M != 0.09 {
+		t.Fatalf("stored catalog kept the reseller rate: %+v (%v)", catalog, err)
+	}
+}
+
+func TestManualLinkLazilyEnrichesEndpointRates(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("custom-alias")
+	store.upstream = []UpstreamModel{
+		{ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro", PromptPricePer1M: 0.2403, CompletionPer1M: 8.1523, CacheReadPer1M: 0.2, CacheWritePer1M: 0.2403},
+	}
+	fetcher := &fakeEndpointFetcher{
+		updates: map[string]UpstreamModel{
+			"moonshotai/kimi-k3.1-pro": {
+				ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro",
+				PromptPricePer1M: 2.0, CompletionPer1M: 10.0, CacheReadPer1M: 0.2, CacheWritePer1M: 2.0,
+				EndpointProvider: "Moonshot AI", EndpointTag: "moonshotai/mxfp4",
+			},
+		},
+	}
+	svc := NewService(store, fetcher, nil)
+
+	preview, err := svc.PreviewModeChange(ctx, ModeChange{Model: "custom-alias", Mode: ModeLinked, UpstreamID: "moonshotai/kimi-k3.1-pro", Multiplier: 1})
+	if err != nil || preview.PromptPricePer1M != 2.0 || preview.EndpointProvider != "Moonshot AI" {
+		t.Fatalf("PreviewModeChange = %+v (%v)", preview, err)
+	}
+	// PreviewModeChange must leave the stored catalog unchanged until a write commits.
+	if catalog, err := store.ListUpstreamCatalog(ctx); err != nil || len(catalog) != 1 || catalog[0].EndpointProvider != "" || catalog[0].PromptPricePer1M != 0.2403 {
+		t.Fatalf("PreviewModeChange mutated backing catalog: %+v (%v)", catalog, err)
+	}
+	saved, err := svc.SetModelMode(ctx, ModeChange{Model: "custom-alias", Mode: ModeLinked, UpstreamID: "moonshotai/kimi-k3.1-pro", Multiplier: 1})
+	if err != nil || saved.PromptPricePer1M != 2.0 || saved.EndpointProvider != "Moonshot AI" || saved.EndpointTag != "moonshotai/mxfp4" {
+		t.Fatalf("SetModelMode = %+v (%v)", saved, err)
+	}
+	// A subsequent mode save reuses the now-committed catalog entry without fetching again.
+	if _, err := svc.SetModelMode(ctx, ModeChange{Model: "custom-alias", Mode: ModeLinked, UpstreamID: "moonshotai/kimi-k3.1-pro", Multiplier: 1.5}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fetcher.calls) != 2 {
+		t.Fatalf("expected 1 read-only preview + 1 cached save lookup, got %d (%v)", len(fetcher.calls), fetcher.calls)
+	}
+}
+
+type gatedEndpointFetcher struct {
+	catalog       Catalog
+	fetchEndpoint func(context.Context, UpstreamModel) (UpstreamModel, bool, error)
+}
+
+func (f *gatedEndpointFetcher) Fetch(context.Context) (Catalog, error) {
+	return f.catalog, nil
+}
+
+func (f *gatedEndpointFetcher) FetchModelEndpoints(ctx context.Context, model UpstreamModel) (UpstreamModel, bool, error) {
+	return f.fetchEndpoint(ctx, model)
+}
+
+type failingUpdateStore struct {
+	*fakeStore
+	failUpdate bool
+}
+
+func (s *failingUpdateStore) UpdateUpstreamCatalogModel(ctx context.Context, model UpstreamModel) error {
+	s.mu.Lock()
+	fail := s.failUpdate
+	s.mu.Unlock()
+	if fail {
+		return errors.New("sqlite busy")
+	}
+	return s.fakeStore.UpdateUpstreamCatalogModel(ctx, model)
+}
+
+func TestSyncPreservesCatalogWhenEndpointBudgetExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		store := newFakeStore("fast-model", "slow-model")
+		fetcher := &gatedEndpointFetcher{
+			catalog: NewCatalog([]UpstreamModel{
+				{ID: "vendor/fast-model", Author: "vendor", Name: "Fast", PromptPricePer1M: 0.5, CompletionPer1M: 1.0},
+				{ID: "vendor/slow-model", Author: "vendor", Name: "Slow", PromptPricePer1M: 1.5, CompletionPer1M: 3.0},
+			}, time.Now()),
+			fetchEndpoint: func(epCtx context.Context, model UpstreamModel) (UpstreamModel, bool, error) {
+				if model.ID == "vendor/slow-model" {
+					<-epCtx.Done()
+					return model, false, epCtx.Err()
+				}
+				model.PromptPricePer1M = 0.8
+				model.EndpointProvider = "Vendor"
+				return model, true, nil
+			},
+		}
+		svc := NewService(store, fetcher, nil)
+		svc.endpointBatchBudget = 40 * time.Millisecond
+
+		if _, err := svc.SyncOnce(ctx); err != nil {
+			t.Fatalf("SyncOnce should succeed using catalog rates for timed-out endpoints: %v", err)
+		}
+		fast, _ := store.price("fast-model")
+		slow, _ := store.price("slow-model")
+		if fast.PromptPricePer1M != 0.8 || fast.EndpointProvider != "Vendor" {
+			t.Fatalf("completed endpoint update was lost: %+v", fast)
+		}
+		if slow.PromptPricePer1M != 1.5 || slow.EndpointProvider != "" {
+			t.Fatalf("timed-out endpoint did not keep catalog rate: %+v", slow)
+		}
+	})
+}
+
+func TestLazyEndpointPersistenceFailureRemainsRetryable(t *testing.T) {
+	ctx := context.Background()
+	base := newFakeStore("custom-alias")
+	base.upstream = []UpstreamModel{
+		{ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro", PromptPricePer1M: 0.2403, CompletionPer1M: 8.1523},
+	}
+	store := &failingUpdateStore{fakeStore: base, failUpdate: true}
+	fetcher := &fakeEndpointFetcher{
+		updates: map[string]UpstreamModel{
+			"moonshotai/kimi-k3.1-pro": {
+				ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro",
+				PromptPricePer1M: 2.0, CompletionPer1M: 10.0, EndpointProvider: "Moonshot AI", EndpointTag: "moonshotai/mxfp4",
+				Tiers: []PriceTier{{MinPromptTokens: 100_000, PromptPricePer1M: ptr(4.0)}},
+			},
+		},
+	}
+	svc := NewService(store, fetcher, nil)
+
+	first, err := svc.SetModelMode(ctx, ModeChange{Model: "custom-alias", Mode: ModeLinked, UpstreamID: "moonshotai/kimi-k3.1-pro", Multiplier: 1})
+	if err != nil || first.PromptPricePer1M != 2.0 {
+		t.Fatalf("SetModelMode should still save staged rate while keeping catalog update retryable: %+v (%v)", first, err)
+	}
+	store.mu.Lock()
+	store.failUpdate = false
+	store.mu.Unlock()
+	fetcher.errs = map[string]error{"moonshotai/kimi-k3.1-pro": errors.New("temporary endpoint failure")}
+
+	second, err := svc.SetModelMode(ctx, ModeChange{Model: "custom-alias", Mode: ModeLinked, UpstreamID: "moonshotai/kimi-k3.1-pro", Multiplier: 1.5})
+	if err != nil || second.PromptPricePer1M != 2.0 || second.EndpointProvider != "Moonshot AI" || second.EndpointTag != "moonshotai/mxfp4" || second.PriceMultiplier != 1.5 || len(second.Tiers) != 1 || *second.Tiers[0].PromptPricePer1M != 4 {
+		t.Fatalf("failed retry must preserve the saved rate and apply the new multiplier: %+v (%v)", second, err)
+	}
+	if saved, _ := base.price("custom-alias"); saved.PromptPricePer1M != 2.0 || saved.EndpointProvider != "Moonshot AI" || saved.PriceMultiplier != 1.5 {
+		t.Fatalf("failed retry overwrote the saved rate: %+v", saved)
+	}
+	delete(fetcher.errs, "moonshotai/kimi-k3.1-pro")
+	third, err := svc.SetModelMode(ctx, ModeChange{Model: "custom-alias", Mode: ModeLinked, UpstreamID: "moonshotai/kimi-k3.1-pro", Multiplier: 1})
+	if err != nil || third.PromptPricePer1M != 2.0 || third.EndpointProvider != "Moonshot AI" || len(fetcher.calls) != 3 {
+		t.Fatalf("subsequent save did not retry catalog enrichment: %+v calls=%v err=%v", third, fetcher.calls, err)
+	}
+}
+
+func TestLazyEndpointEmptyResultFallsBackToCatalog(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("custom-alias")
+	store.upstream = []UpstreamModel{{ID: "vendor/model", Author: "vendor", PromptPricePer1M: 0.25, CompletionPer1M: 0.5}}
+	store.prices = []ModelPrice{{
+		Model: "custom-alias", Source: SourceOpenRouter, UpstreamID: "vendor/model",
+		PromptPricePer1M: 2, CompletionPer1M: 10, PriceMultiplier: 1, EndpointProvider: "Vendor", EndpointTag: "vendor/std",
+	}}
+	svc := NewService(store, &fakeEndpointFetcher{}, nil)
+	saved, err := svc.SetModelMode(ctx, ModeChange{Model: "custom-alias", Mode: ModeLinked, UpstreamID: "vendor/model", Multiplier: 1})
+	if err != nil || saved.PromptPricePer1M != 0.25 || saved.EndpointProvider != "" {
+		t.Fatalf("successful empty lookup must use catalog rate: %+v (%v)", saved, err)
+	}
+}
+
+func TestLazyEndpointFailureDoesNotReuseAnotherUpstream(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("custom-alias")
+	store.upstream = []UpstreamModel{{ID: "vendor/new", Author: "vendor", PromptPricePer1M: 0.25, CompletionPer1M: 0.5}}
+	store.prices = []ModelPrice{{
+		Model: "custom-alias", Source: SourceOpenRouter, UpstreamID: "vendor/old",
+		PromptPricePer1M: 2, CompletionPer1M: 10, PriceMultiplier: 1, EndpointProvider: "Vendor", EndpointTag: "vendor/std",
+	}}
+	fetcher := &fakeEndpointFetcher{errs: map[string]error{"vendor/new": errors.New("temporary endpoint failure")}}
+	saved, err := NewService(store, fetcher, nil).SetModelMode(ctx, ModeChange{Model: "custom-alias", Mode: ModeLinked, UpstreamID: "vendor/new", Multiplier: 1})
+	if err != nil || saved.PromptPricePer1M != 0.25 || saved.EndpointProvider != "" || saved.UpstreamID != "vendor/new" {
+		t.Fatalf("failed lookup reused a different model's endpoint price: %+v (%v)", saved, err)
+	}
+}
+
+func TestLazyEndpointDiscardsStaleCatalogGeneration(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("custom-alias")
+	store.upstream = []UpstreamModel{
+		{ID: "vendor/model-x", Author: "vendor", Name: "Old Snapshot", PromptPricePer1M: 1.0, CompletionPer1M: 2.0},
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fetcher := &gatedEndpointFetcher{
+		catalog: NewCatalog([]UpstreamModel{
+			{ID: "vendor/model-x", Author: "vendor", Name: "Fresh Snapshot", PromptPricePer1M: 9.0, CompletionPer1M: 18.0, EndpointProvider: "Vendor", EndpointTag: "vendor"},
+		}, time.Now()),
+		fetchEndpoint: func(_ context.Context, model UpstreamModel) (UpstreamModel, bool, error) {
+			if model.Name == "Old Snapshot" {
+				close(entered)
+				<-release
+				model.PromptPricePer1M = 3.0
+				model.EndpointProvider = "StaleVendor"
+				return model, true, nil
+			}
+			return model, false, nil
+		},
+	}
+	svc := NewService(store, fetcher, nil)
+
+	type previewResult struct {
+		price ModelPrice
+		err   error
+	}
+	done := make(chan previewResult, 1)
+	go func() {
+		saved, err := svc.SetModelMode(ctx, ModeChange{Model: "custom-alias", Mode: ModeLinked, UpstreamID: "vendor/model-x", Multiplier: 1})
+		done <- previewResult{price: saved, err: err}
+	}()
+	select {
+	case <-entered:
+	case res := <-done:
+		t.Fatalf("PreviewModeChange exited before fetching endpoint: %+v", res)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for endpoint fetch")
+	}
+	// Force a fresh catalog replacement while the old preview fetch is still in flight.
+	if _, _, err := svc.currentCatalog(ctx, true, map[string]string{}, map[string]ObservedModel{}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	res := <-done
+	if res.err != nil || res.price.PromptPricePer1M != 9.0 || res.price.EndpointProvider != "Vendor" {
+		t.Fatalf("save did not use the replacement catalog: %+v (%v)", res.price, res.err)
+	}
+	if saved, _ := store.price("custom-alias"); saved.PromptPricePer1M != 9.0 || saved.EndpointProvider != "Vendor" {
+		t.Fatalf("stale endpoint result reached the price write: %+v", saved)
+	}
+
+	stored, err := svc.StoredCatalog(ctx)
+	if err != nil || len(stored) != 1 || stored[0].PromptPricePer1M != 9.0 || stored[0].EndpointProvider != "Vendor" {
+		t.Fatalf("stale endpoint result overwrote newer catalog snapshot: %+v (%v)", stored, err)
+	}
+}
+
+func TestSyncPreservesVerifiedEndpointRateOnTransientError(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("kimi-k3.1-pro")
+	store.prices = []ModelPrice{{
+		Model: "kimi-k3.1-pro", PromptPricePer1M: 2.0, CompletionPer1M: 10.0,
+		PriceMultiplier: 1, Source: SourceOpenRouter, UpstreamID: "moonshotai/kimi-k3.1-pro",
+		EndpointProvider: "Moonshot AI", EndpointTag: "moonshotai/mxfp4", MatchKind: MatchExact,
+	}}
+	store.upstream = []UpstreamModel{{
+		ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro",
+		PromptPricePer1M: 2.0, CompletionPer1M: 10.0,
+		EndpointProvider: "Moonshot AI", EndpointTag: "moonshotai/mxfp4",
+	}}
+	fetcher := &fakeEndpointFetcher{
+		catalog: NewCatalog([]UpstreamModel{{
+			ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro",
+			PromptPricePer1M: 0.2403, CompletionPer1M: 8.1523,
+		}}, time.Now()),
+		errs: map[string]error{"moonshotai/kimi-k3.1-pro": errors.New("upstream 503")},
+	}
+	svc := NewService(store, fetcher, nil)
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := store.price("kimi-k3.1-pro")
+	if got.PromptPricePer1M != 2.0 || got.CompletionPer1M != 10.0 || got.EndpointProvider != "Moonshot AI" {
+		t.Fatalf("transient endpoint error reverted verified price: %+v", got)
+	}
+}
+
+func TestCheckedSaveDoesNotPublishStagedEndpointOnRevisionConflict(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("custom-alias")
+	store.upstream = []UpstreamModel{{
+		ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro",
+		PromptPricePer1M: 0.2403, CompletionPer1M: 8.1523,
+	}}
+	fetcher := &fakeEndpointFetcher{
+		updates: map[string]UpstreamModel{
+			"moonshotai/kimi-k3.1-pro": {
+				ID: "moonshotai/kimi-k3.1-pro", Author: "moonshotai", Name: "Kimi K3.1 Pro",
+				PromptPricePer1M: 2.0, CompletionPer1M: 10.0, EndpointProvider: "Moonshot AI", EndpointTag: "moonshotai/mxfp4",
+			},
+		},
+	}
+	svc := NewService(store, fetcher, nil)
+	conflictErr := errors.New("revision conflict")
+	if _, err := svc.SetModelModeChecked(ctx, ModeChange{
+		Model: "custom-alias", Mode: ModeLinked, UpstreamID: "moonshotai/kimi-k3.1-pro", Multiplier: 1,
+	}, func([]ModelPrice) error {
+		return conflictErr
+	}); !errors.Is(err, conflictErr) {
+		t.Fatalf("expected conflict error, got %v", err)
+	}
+	// A refused save for an unknown model must also leave StoredCatalog unmodified.
+	if _, err := svc.SetModelMode(ctx, ModeChange{
+		Model: "not-configured-model", Mode: ModeLinked, UpstreamID: "moonshotai/kimi-k3.1-pro", Multiplier: 1,
+	}); !errors.Is(err, ErrModelNotInCatalog) {
+		t.Fatalf("expected ErrModelNotInCatalog, got %v", err)
+	}
+	catalog, err := svc.StoredCatalog(ctx)
+	if err != nil || len(catalog) != 1 || catalog[0].EndpointProvider != "" || catalog[0].PromptPricePer1M != 0.2403 {
+		t.Fatalf("rejected save leaked staged endpoint update into catalog: %+v (%v)", catalog, err)
+	}
+}
+
+func TestSyncKeepsVerifiedPinWhenEmptyLookupOverlapsSave(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("alias-model")
+	store.models["alias-model"] = "vendor/model-x"
+	base := UpstreamModel{ID: "vendor/model-x", Author: "vendor", Name: "Model X", PromptPricePer1M: 0.2, CompletionPer1M: 0.4}
+	store.upstream = []UpstreamModel{base}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls int
+	var mu sync.Mutex
+	fetcher := &gatedEndpointFetcher{
+		catalog: NewCatalog([]UpstreamModel{base}, time.Now()),
+		fetchEndpoint: func(_ context.Context, model UpstreamModel) (UpstreamModel, bool, error) {
+			mu.Lock()
+			calls++
+			call := calls
+			mu.Unlock()
+			if call == 1 {
+				close(entered)
+				<-release
+				return model, false, nil
+			}
+			if call > 2 {
+				return model, false, nil
+			}
+			model.PromptPricePer1M = 2
+			model.CompletionPer1M = 10
+			model.EndpointProvider = "Vendor"
+			model.EndpointTag = "vendor/std"
+			return model, true, nil
+		},
+	}
+	svc := NewService(store, fetcher, nil)
+	done := make(chan error, 1)
+	go func() { _, err := svc.SyncOnce(ctx); done <- err }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("sync exited before lookup: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for sync endpoint lookup")
+	}
+	if _, err := svc.SetModelMode(ctx, ModeChange{Model: "alias-model", Mode: ModeLinked, UpstreamID: base.ID, Multiplier: 1}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.price("alias-model"); got.PromptPricePer1M != 2 || got.EndpointProvider != "Vendor" {
+		t.Fatalf("sync discarded the newer verified pin: %+v", got)
+	}
+	if catalog, err := store.ListUpstreamCatalog(ctx); err != nil || len(catalog) != 1 || catalog[0].PromptPricePer1M != 2 || catalog[0].EndpointProvider != "Vendor" {
+		t.Fatalf("sync discarded the verified catalog rate: %+v (%v)", catalog, err)
+	}
+	// A later successful empty lookup, without another concurrent save, is
+	// authoritative and restores the catalog price.
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.price("alias-model"); got.PromptPricePer1M != 0.2 || got.EndpointProvider != "" {
+		t.Fatalf("later empty lookup should restore the catalog rate: %+v", got)
+	}
+}
+
+func TestSyncDoesNotReplayRateAfterNewerEmptySave(t *testing.T) {
+	ctx := context.Background()
+	base := newFakeStore("alias-model")
+	base.models["alias-model"] = "vendor/a"
+	base.links["alias-model"] = "vendor/b"
+	base.upstream = []UpstreamModel{
+		{ID: "vendor/a", Author: "vendor", PromptPricePer1M: 1, CompletionPer1M: 2},
+		{ID: "vendor/b", Author: "vendor", PromptPricePer1M: 0.2, CompletionPer1M: 0.4},
+	}
+	store := &failingUpdateStore{fakeStore: base, failUpdate: true}
+	entered, release := make(chan struct{}), make(chan struct{})
+	syncBReady := make(chan struct{})
+	var mu sync.Mutex
+	var bCalls int
+	fetcher := &gatedEndpointFetcher{
+		catalog: NewCatalog(append([]UpstreamModel(nil), base.upstream...), time.Now()),
+		fetchEndpoint: func(_ context.Context, model UpstreamModel) (UpstreamModel, bool, error) {
+			if model.ID == "vendor/a" {
+				close(entered)
+				<-release
+				return model, false, nil
+			}
+			mu.Lock()
+			bCalls++
+			call := bCalls
+			mu.Unlock()
+			if call == 1 {
+				model.PromptPricePer1M, model.CompletionPer1M = 3, 15
+				model.EndpointProvider, model.EndpointTag = "Sync Vendor", "sync/std"
+				close(syncBReady)
+				return model, true, nil
+			}
+			if call == 2 {
+				model.PromptPricePer1M, model.CompletionPer1M = 2, 10
+				model.EndpointProvider, model.EndpointTag = "Vendor B", "vendor-b/std"
+				return model, true, nil
+			}
+			return model, false, nil
+		},
+	}
+	svc := NewService(store, fetcher, nil)
+	done := make(chan error, 1)
+	go func() { _, err := svc.SyncOnce(ctx); done <- err }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("sync exited before lookup: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for sync endpoint lookup")
+	}
+	select {
+	case <-syncBReady:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for the sync's earlier verified endpoint")
+	}
+	change := ModeChange{Model: "alias-model", Mode: ModeLinked, UpstreamID: "vendor/b", Multiplier: 1}
+	first, err := svc.SetModelMode(ctx, change)
+	if err != nil || first.PromptPricePer1M != 2 {
+		close(release)
+		t.Fatalf("first save did not verify endpoint: %+v (%v)", first, err)
+	}
+	second, err := svc.SetModelMode(ctx, change)
+	close(release)
+	if err != nil || second.PromptPricePer1M != 0.2 || second.EndpointProvider != "" {
+		t.Fatalf("second save did not adopt successful empty result: %+v (%v)", second, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := base.price("alias-model"); got.PromptPricePer1M != 0.2 || got.EndpointProvider != "" {
+		t.Fatalf("sync replayed a verified price invalidated by the newer save: %+v", got)
+	}
+}
+
+func TestSyncKeepsCachedVerifiedPinSavedDuringDownload(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("alias-model")
+	store.models["alias-model"] = "vendor/model-x"
+	base := UpstreamModel{ID: "vendor/model-x", Author: "vendor", PromptPricePer1M: 0.2, CompletionPer1M: 0.4}
+	verified := base
+	verified.PromptPricePer1M, verified.CompletionPer1M = 2, 10
+	verified.EndpointProvider, verified.EndpointTag = "Vendor", "vendor/std"
+	store.upstream = []UpstreamModel{verified}
+	entered, release := make(chan struct{}), make(chan struct{})
+	fetcher := &gatedEndpointFetcher{
+		catalog: NewCatalog([]UpstreamModel{base}, time.Now()),
+		fetchEndpoint: func(_ context.Context, model UpstreamModel) (UpstreamModel, bool, error) {
+			close(entered)
+			<-release
+			return model, false, nil
+		},
+	}
+	svc := NewService(store, fetcher, nil)
+	done := make(chan error, 1)
+	go func() { _, err := svc.SyncOnce(ctx); done <- err }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("sync exited before lookup: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for sync endpoint lookup")
+	}
+	_, err := svc.SetModelMode(ctx, ModeChange{Model: "alias-model", Mode: ModeLinked, UpstreamID: base.ID, Multiplier: 1})
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.price("alias-model"); got.PromptPricePer1M != 2 || got.EndpointProvider != "Vendor" {
+		t.Fatalf("sync discarded the cached verified pin: %+v", got)
+	}
+}
+
+func TestSyncPreservesEndpointRateForPinSavedDuringDownload(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("alias-model")
+	store.upstream = []UpstreamModel{
+		{ID: "vendor/a", Author: "vendor", Name: "A", PromptPricePer1M: 1.0, CompletionPer1M: 2.0},
+		{ID: "vendor/b", Author: "vendor", Name: "B", PromptPricePer1M: 0.2, CompletionPer1M: 0.4},
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fetcher := &gatedEndpointFetcher{
+		catalog: NewCatalog([]UpstreamModel{
+			{ID: "vendor/a", Author: "vendor", Name: "A", PromptPricePer1M: 1.0, CompletionPer1M: 2.0},
+			{ID: "vendor/b", Author: "vendor", Name: "B", PromptPricePer1M: 0.2, CompletionPer1M: 0.4},
+		}, time.Now()),
+		fetchEndpoint: func(_ context.Context, model UpstreamModel) (UpstreamModel, bool, error) {
+			if model.ID == "vendor/a" {
+				close(entered)
+				<-release
+				return model, false, nil
+			}
+			if model.ID == "vendor/b" {
+				model.PromptPricePer1M = 2.0
+				model.CompletionPer1M = 10.0
+				model.EndpointProvider = "Vendor B"
+				model.EndpointTag = "vendor-b/std"
+				return model, true, nil
+			}
+			return model, false, nil
+		},
+	}
+	svc := NewService(store, fetcher, nil)
+	store.models["alias-model"] = "vendor/a"
+
+	syncDone := make(chan error, 1)
+	go func() {
+		_, err := svc.SyncOnce(ctx)
+		syncDone <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-syncDone:
+		t.Fatalf("SyncOnce returned before endpoint fetch started: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for sync endpoint fetch")
+	}
+
+	// While SyncOnce is fetching vendor/a, operator pins alias-model -> vendor/b.
+	if _, err := svc.SetModelMode(ctx, ModeChange{
+		Model: "alias-model", Mode: ModeLinked, UpstreamID: "vendor/b", Multiplier: 1,
+	}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-syncDone; err != nil {
+		t.Fatal(err)
+	}
+
+	got, _ := store.price("alias-model")
+	if got.UpstreamID != "vendor/b" || got.PromptPricePer1M != 2.0 || got.EndpointProvider != "Vendor B" {
+		t.Fatalf("sync overwrote concurrent pin's verified endpoint rate: %+v", got)
+	}
+}
+
+func TestUnverifiedPinsNamesLinksNoNameConfirms(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("deepseek-v4.1-flash", "deepseek-v4-flash", "kimi-k3.1-pro-high")
+	store.upstream = loadFixtureCatalog(t).Models
+	svc := NewService(store, &fakeFetcher{}, nil)
+	store.models["gateway-favorite"] = "gateway-favorite"
+	rows := []ModelPrice{
+		// Pinned to a lookalike: no OpenRouter model answers to this name, and the
+		// pin is close enough to be what a similarity rank would have offered.
+		{Model: "deepseek-v4.1-flash", Mode: ModeLinked, UpstreamID: "deepseek/deepseek-v4-flash", Source: SourceOpenRouter},
+		// Pinned to a model the name does match, so the link is not in question.
+		{Model: "deepseek-v4-flash", Mode: ModeLinked, UpstreamID: "deepseek/deepseek-v4-flash", Source: SourceOpenRouter},
+		// An operator's own alias names nothing in common with the pin.
+		{Model: "gateway-favorite", Mode: ModeLinked, UpstreamID: "deepseek/deepseek-v4-flash", Source: SourceOpenRouter},
+		{Model: "kimi-k3.1-pro-high", Mode: ModeCustom, Source: SourceManual},
+	}
+	pins, err := svc.UnverifiedPins(ctx, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pins["deepseek-v4.1-flash"] || pins["gateway-favorite"] || pins["deepseek-v4-flash"] || pins["kimi-k3.1-pro-high"] {
+		t.Fatalf("unverified pins = %v", pins)
+	}
+}
+
+// A model OpenRouter only lists through resellers is priced by the maker's own
+// published rate, stored beside the OpenRouter catalog and replaced whole.
+func TestSyncCorroboratesResellerFloorWithMakerListPrice(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("deepseek-v4-flash", "glm-5.2", "gpt-5.4")
+	list, err := DecodeListPrices([]byte(`{
+		"deepseek": {"models": {"deepseek-v4-flash": {"id":"deepseek-v4-flash","cost":{"input":0.15,"output":0.6,"cache_read":0.003}}}},
+		"openai": {"models": {"gpt-5.4": {"id":"gpt-5.4","cost":{"input":9,"output":15}}}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := &fakeEndpointFetcher{
+		catalog: NewCatalog([]UpstreamModel{
+			{ID: "deepseek/deepseek-v4-flash", Author: "deepseek", Name: "DeepSeek V4 Flash", PromptPricePer1M: 0.09, CompletionPer1M: 0.18},
+			// A maker endpoint answers for this one, so its list price is irrelevant.
+			{ID: "z-ai/glm-5.2", Author: "z-ai", Name: "GLM 5.2", PromptPricePer1M: 0.007, CompletionPer1M: 5.8},
+			// A windowed rate must keep its tiers.
+			{ID: "openai/gpt-5.4", Author: "openai", Name: "GPT-5.4", PromptPricePer1M: 2.5, CompletionPer1M: 15,
+				Tiers: []PriceTier{{UTCStart: ptr(100), UTCEnd: ptr(400), PromptPricePer1M: ptr(float64(5))}}},
+		}, time.Now()),
+		updates: map[string]UpstreamModel{
+			"z-ai/glm-5.2": {
+				ID: "z-ai/glm-5.2", Author: "z-ai", Name: "GLM 5.2",
+				PromptPricePer1M: 1.4, CompletionPer1M: 4.4, EndpointProvider: "Z.AI", EndpointTag: "z-ai/fp8",
+			},
+		},
+		listPrices: &list,
+	}
+	svc := NewService(store, fetcher, nil)
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	deepseek, _ := store.price("deepseek-v4-flash")
+	if deepseek.PromptPricePer1M != 0.15 || deepseek.CompletionPer1M != 0.6 || deepseek.CacheReadPer1M != 0.003 {
+		t.Fatalf("reseller floor not raised to the maker list price: %+v", deepseek)
+	}
+	if deepseek.EndpointProvider != "deepseek" || deepseek.EndpointTag != ListPriceTag {
+		t.Fatalf("list price provenance = %q/%q", deepseek.EndpointProvider, deepseek.EndpointTag)
+	}
+
+	glm, _ := store.price("glm-5.2")
+	if glm.PromptPricePer1M != 1.4 || glm.EndpointProvider != "Z.AI" {
+		t.Fatalf("an official endpoint must not be replaced by a list price: %+v", glm)
+	}
+
+	gpt, _ := store.price("gpt-5.4")
+	if gpt.PromptPricePer1M != 2.5 || len(gpt.Tiers) != 1 || gpt.Tiers[0].PromptPricePer1M == nil || *gpt.Tiers[0].PromptPricePer1M != 5 {
+		t.Fatalf("a windowed rate must keep its tiers: %+v", gpt)
+	}
+	if fetcher.listCalls != 1 {
+		t.Fatalf("one download must serve every model, got %d", fetcher.listCalls)
+	}
+
+	// Nothing of the maker's file is stored: the price book keeps the rate it chose.
+	// A later outage reuses the copy still in memory rather than the reseller floor.
+	fetcher.listErr = errors.New("models.dev unreachable")
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := store.price("deepseek-v4-flash")
+	if kept.PromptPricePer1M != 0.15 || kept.EndpointTag != ListPriceTag {
+		t.Fatalf("a failed list download must keep the chosen rate: %+v", kept)
+	}
+
+	// A restarted process has no copy at all. The sync then leaves the verified list
+	// price alone instead of rewriting the row from the reseller floor.
+	restarted := NewService(store, fetcher, nil)
+	if _, err := restarted.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ = store.price("deepseek-v4-flash")
+	if kept.PromptPricePer1M != 0.15 || kept.EndpointTag != ListPriceTag || kept.EndpointProvider != "deepseek" {
+		t.Fatalf("an unreachable list catalog must not undo a verified list price: %+v", kept)
+	}
+}
+
+func TestListPriceDownloadIsSkippedWhenNoModelNeedsIt(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("glm-5.2")
+	list, err := DecodeListPrices([]byte(`{"zai":{"models":{"glm-5.2":{"id":"glm-5.2","cost":{"input":1.4,"output":4.4}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := &fakeEndpointFetcher{
+		catalog: NewCatalog([]UpstreamModel{
+			{ID: "z-ai/glm-5.2", Author: "z-ai", Name: "GLM 5.2", PromptPricePer1M: 1.4, CompletionPer1M: 4.4},
+		}, time.Now()),
+		updates: map[string]UpstreamModel{
+			"z-ai/glm-5.2": {ID: "z-ai/glm-5.2", Author: "z-ai", PromptPricePer1M: 1.4, CompletionPer1M: 4.4, EndpointProvider: "Z.AI", EndpointTag: "z-ai/fp8"},
+		},
+		listPrices: &list,
+	}
+	svc := NewService(store, fetcher, nil)
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fetcher.listCalls != 0 {
+		t.Fatalf("a table of official endpoints must not download the list catalog, got %d", fetcher.listCalls)
+	}
+}
+
+// The maker list is stored the way the OpenRouter catalog is: a restart reads it
+// back from SQLite, so an offline start still corroborates a reseller floor
+// without touching the network.
+func TestListPriceSnapshotSurvivesRestartWithoutNetwork(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("deepseek-v4-flash")
+	created := time.Now()
+	stored, err := DecodeListPrices([]byte(`{"deepseek":{"models":{"deepseek-v4-flash":{"id":"deepseek-v4-flash","cost":{"input":0.15,"output":0.6}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceListPriceCatalog(ctx, stored.records(), created.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	catalog := NewCatalog([]UpstreamModel{
+		{ID: "deepseek/deepseek-v4-flash", Author: "deepseek", Name: "DeepSeek V4 Flash", PromptPricePer1M: 0.09, CompletionPer1M: 0.18},
+	}, created)
+	// A fresh process whose downloader is broken: only the stored snapshot can answer.
+	offline := &fakeEndpointFetcher{catalog: catalog, listErr: errors.New("no network")}
+	svc := NewService(store, offline, nil)
+	prices := svc.listPrices(ctx)
+	if !prices.available {
+		t.Fatal("a stored list-price snapshot must answer without the network")
+	}
+	if price, corroborated := prices.catalog.Corroborate(catalog.Models[0]); !corroborated || price.Prompt != 0.15 || price.Completion != 0.6 {
+		t.Fatalf("stored snapshot corroboration = %+v ok=%v", price, corroborated)
+	}
+}
+
+func TestListPriceSnapshotIsReplacedWholeAndBoundedInSize(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore()
+	first, err := DecodeListPrices([]byte(`{"acme":{"models":{"a":{"id":"a","cost":{"input":1,"output":2}},"b":{"id":"b","cost":{"input":3,"output":4}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceListPriceCatalog(ctx, first.records(), 1); err != nil {
+		t.Fatal(err)
+	}
+	second, err := DecodeListPrices([]byte(`{"acme":{"models":{"a":{"id":"a","cost":{"input":5,"output":6}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceListPriceCatalog(ctx, second.records(), 3); err != nil {
+		t.Fatal(err)
+	}
+	records, fetchedAt, err := store.ListListPriceCatalog(ctx)
+	if err != nil || fetchedAt != 3 || len(records) != 1 || records[0].Prompt != 5 {
+		t.Fatalf("replaced snapshot = %+v at %d (%v)", records, fetchedAt, err)
+	}
+}
+
+// A maker endpoint is the authority. The list catalog is only consulted for
+// models that have none, so a model whose maker also publishes a China-platform
+// price never trades a correct endpoint rate for a regional list.
+func TestMakerEndpointOutranksListPrice(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("step-5")
+	list, err := DecodeListPrices([]byte(`{
+		"stepfun":    {"models": {"step-5": {"id":"step-5","cost":{"input":1.05043,"output":3.00124}}}},
+		"stepfun-ai": {"models": {"step-5": {"id":"step-5","cost":{"input":1,"output":2.7}}}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := &fakeEndpointFetcher{
+		catalog: NewCatalog([]UpstreamModel{
+			{ID: "stepfun/step-5", Author: "stepfun", Name: "StepFun: Step 5", OutputModalities: []string{"text"}, PromptPricePer1M: 1, CompletionPer1M: 2.7},
+		}, time.Now()),
+		updates: map[string]UpstreamModel{
+			"stepfun/step-5": {
+				ID: "stepfun/step-5", Author: "stepfun", Name: "StepFun: Step 5", OutputModalities: []string{"text"},
+				PromptPricePer1M: 1, CompletionPer1M: 2.7, EndpointProvider: "StepFun", EndpointTag: "stepfun/fp8",
+			},
+		},
+		listPrices: &list,
+	}
+	svc := NewService(store, fetcher, nil)
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	price, found := store.price("step-5")
+	if !found {
+		t.Fatal("step-5 was not priced")
+	}
+	if price.PromptPricePer1M != 1 || price.CompletionPer1M != 2.7 {
+		t.Fatalf("the maker endpoint must win over a regional list price: %+v", price)
+	}
+	if price.EndpointProvider != "StepFun" || price.EndpointTag != "stepfun/fp8" {
+		t.Fatalf("provenance = %q/%q, want the maker endpoint", price.EndpointProvider, price.EndpointTag)
+	}
+	if fetcher.listCalls != 0 {
+		t.Fatalf("a table of maker endpoints must not download the list catalog, got %d", fetcher.listCalls)
+	}
+}
+
+// A preview must not write. Showing a proposal for a model whose maker catalog has
+// expired reads the snapshot in hand and never replaces the stored one.
+func TestPreviewDoesNotDownloadListPrices(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("deepseek-v4-flash")
+	list, err := DecodeListPrices([]byte(`{"deepseek":{"models":{"deepseek-v4-flash":{"id":"deepseek-v4-flash","cost":{"input":0.15,"output":0.6}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A stored snapshot older than the cache TTL, so only a download could refresh it.
+	if err := store.ReplaceListPriceCatalog(ctx, list.records(), time.Now().Add(-2*time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	fetcher := &fakeEndpointFetcher{
+		catalog: NewCatalog([]UpstreamModel{
+			{ID: "deepseek/deepseek-v4-flash", Author: "deepseek", Name: "DeepSeek V4 Flash", PromptPricePer1M: 0.09, CompletionPer1M: 0.18},
+		}, time.Now()),
+		listPrices: &list,
+	}
+	store.upstream = fetcher.catalog.Models
+	svc := NewService(store, fetcher, nil)
+	if _, err := svc.PreviewModeChange(ctx, ModeChange{Model: "deepseek-v4-flash", Mode: ModeLinked, UpstreamID: "deepseek/deepseek-v4-flash", Multiplier: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if fetcher.listCalls != 0 {
+		t.Fatalf("a preview must not download maker list prices, got %d", fetcher.listCalls)
+	}
+	// The stored fetch time is untouched, so nothing was published either.
+	if _, fetchedAt, err := store.ListListPriceCatalog(ctx); err != nil || fetchedAt == 0 {
+		t.Fatalf("stored snapshot disturbed: %d (%v)", fetchedAt, err)
+	}
+}
+
+// An empty download is a failed read: it must not replace a usable snapshot, and the
+// next attempt waits instead of retrying on every eligible call.
+func TestEmptyListPriceDownloadKeepsSnapshotAndBacksOff(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("deepseek-v4-flash")
+	good, err := DecodeListPrices([]byte(`{"deepseek":{"models":{"deepseek-v4-flash":{"id":"deepseek-v4-flash","cost":{"input":0.15,"output":0.6}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceListPriceCatalog(ctx, good.records(), time.Now().Add(-2*time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	empty := ListPriceCatalog{}
+	fetcher := &fakeEndpointFetcher{listPrices: &empty}
+	svc := NewService(store, fetcher, nil)
+
+	first := svc.listPrices(ctx)
+	if !first.available {
+		t.Fatal("the stored snapshot must still answer after an empty download")
+	}
+	if price, corroborated := first.catalog.Corroborate(UpstreamModel{ID: "deepseek/deepseek-v4-flash", Author: "deepseek", OutputModalities: []string{"text"}, PromptPricePer1M: 0.09, CompletionPer1M: 0.18}); !corroborated || price.Prompt != 0.15 {
+		t.Fatalf("usable snapshot lost: %+v ok=%v", price, corroborated)
+	}
+	if fetcher.listCalls != 1 {
+		t.Fatalf("one download expected, got %d", fetcher.listCalls)
+	}
+	// The retry interval holds, so a burst of saves does not each wait out a timeout.
+	if !svc.listPrices(ctx).available {
+		t.Fatal("fallback must still answer while the retry waits")
+	}
+	if fetcher.listCalls != 1 {
+		t.Fatalf("a failed download must back off, got %d downloads", fetcher.listCalls)
+	}
+}
+
+// After a restart the sync may find no maker endpoint and then fail to read the list
+// prices. The saved list rate survives that sync, so a later save that only changes
+// the multiplier must keep it too: the catalog still holds the reseller floor.
+func TestSaveAfterUnreachableListPricesKeepsSavedRate(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("alias-model")
+	store.models["alias-model"] = "vendor/x"
+	store.upstream = []UpstreamModel{
+		{ID: "vendor/x", Author: "vendor", PromptPricePer1M: 0.09, CompletionPer1M: 0.18},
+	}
+	store.prices = []ModelPrice{{
+		Model: "alias-model", Source: SourceOpenRouter, UpstreamID: "vendor/x", Mode: ModeLinked,
+		PromptPricePer1M: 0.15, CompletionPer1M: 0.6, EndpointProvider: "Vendor", EndpointTag: ListPriceTag,
+		PriceMultiplier: 1,
+	}}
+	// The listing that produced the saved rate is gone, and so is the network.
+	offline := &fakeEndpointFetcher{catalog: NewCatalog(append([]UpstreamModel(nil), store.upstream...), time.Now()), listErr: errors.New("no network")}
+	svc := NewService(store, offline, nil)
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := store.price("alias-model"); kept.PromptPricePer1M != 0.15 || kept.CompletionPer1M != 0.6 {
+		t.Fatalf("sync dropped the saved list rate: %+v", kept)
+	}
+	// A multiplier edit must not fall back to the catalog floor either.
+	saved, err := svc.SetModelMode(ctx, ModeChange{Model: "alias-model", Mode: ModeLinked, UpstreamID: "vendor/x", Multiplier: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.PromptPricePer1M != 0.15 || saved.CompletionPer1M != 0.6 || saved.EndpointTag != ListPriceTag || saved.PriceMultiplier != 2 {
+		t.Fatalf("multiplier save lost the maker list rate: %+v", saved)
+	}
+}
+
+// A download whose store write failed keeps its rate in memory and on the price row.
+// After a restart that must not be replaced by the older stored snapshot, because a
+// list price may raise a catalog rate but never lower it.
+func TestStaleListSnapshotDoesNotLowerSavedRate(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore("alias-model")
+	store.models["alias-model"] = "vendor/x"
+	store.upstream = []UpstreamModel{
+		{ID: "vendor/x", Author: "vendor", PromptPricePer1M: 0.09, CompletionPer1M: 0.18},
+	}
+	store.prices = []ModelPrice{{
+		Model: "alias-model", Source: SourceOpenRouter, UpstreamID: "vendor/x", Mode: ModeLinked,
+		PromptPricePer1M: 0.2, CompletionPer1M: 0.8, EndpointProvider: "Vendor", EndpointTag: ListPriceTag,
+		PriceMultiplier: 1,
+	}}
+	older, err := DecodeListPrices([]byte(`{"vendor":{"models":{"x":{"id":"vendor/x","cost":{"input":0.15,"output":0.6}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceListPriceCatalog(ctx, older.records(), time.Now().Add(-2*time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	// The newer download is unreachable, so only the older stored snapshot can answer.
+	offline := &fakeEndpointFetcher{catalog: NewCatalog(append([]UpstreamModel(nil), store.upstream...), time.Now()), listErr: errors.New("no network")}
+	svc := NewService(store, offline, nil)
+	if _, err := svc.SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := store.price("alias-model"); kept.PromptPricePer1M != 0.2 || kept.CompletionPer1M != 0.8 {
+		t.Fatalf("an older snapshot lowered a saved list rate: %+v", kept)
 	}
 }

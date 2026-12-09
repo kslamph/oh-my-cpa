@@ -1,0 +1,43 @@
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 16px;
+  min-height: 196px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  text-align: center;
+  transition:
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+}
+.dropzone-active {
+  border-color: var(--accent);
+  background: var(--bg);
+}
+.upload-mark {
+  font-size: 24px; /* glyph */
+  color: var(--fg-2);
+}
+.dropzone strong {
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+.dropzone > span:not(:first-child) {
+  font-size: var(--text-caption);
+  color: var(--fg-2);
+  line-height: var(--leading-relaxed);
+}
+.file-input {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .dropzone {
+    min-height: 168px;
+    padding: 16px;
+  }
+}

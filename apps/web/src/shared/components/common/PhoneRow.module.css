@@ -1,0 +1,85 @@
+/* The phone row: one record from a list, as a labelled block.
+   Colours are palette tokens and the 1px hairlines are the same rule the tables'
+   rows use, so a list reads as the same surface at either width. */
+
+/* The row is a wrapping line so its controls can share the headline's line when both fit, and
+   fall to a line of their own, still at the trailing edge, when the headline needs the width. */
+.phone-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+/* The last row's rule belongs to the container's own border, not to the list: two
+   adjacent 1px lines read as a heavier divider than the rest. */
+.phone-row:last-child {
+  border-bottom: none;
+}
+
+.phone-row-head {
+  display: flex;
+  align-items: center;
+  flex: 1 1 140px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.phone-row-summary {
+  flex: 0 0 100%;
+  order: 2;
+  min-width: 0;
+}
+
+.phone-row-fields {
+  flex: 0 0 100%;
+  order: 3;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A label column sized to its content would leave the values starting at a
+   different x on every row, so the track is declared once for the list - the
+   same reason the model panels declare their numeric tracks rather than per
+   row. 76px holds the console's longest field labels in every reading
+   language. */
+.phone-row-field {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+}
+
+.phone-row-field dt {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.phone-row-field dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+}
+
+/* The controls sit at the headline's trailing edge. The gap is a real one, so the 4px insets
+   the touch rules accept an overlap for are not needed here. */
+.phone-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  order: 1;
+  gap: 12px;
+  margin-inline-start: auto;
+}
+
+.phone-row-actions > * {
+  min-width: 0;
+}

@@ -251,6 +251,9 @@ func (e ConfigAPIKey) ProviderRuntimeView() ConfigAPIKey {
 	view := *e.runtimeView
 	view.ConnectionPool, view.pool = e.ConnectionPool, e.pool
 	view.ExcludedModels = append([]string(nil), e.ExcludedModels...)
+	view.origin = e.origin
+	view.groupKeyIndexPlus1 = e.groupKeyIndexPlus1
+	view.runtimeBaseURL = e.runtimeBaseURL
 	return view
 }
 
@@ -276,6 +279,9 @@ func (e OpenAICompatibility) ProviderRuntimeView() OpenAICompatibility {
 // CopyRuntimeMetadataFrom preserves unexported runtime projections across JSON deep clones.
 func (e *ConfigAPIKey) CopyRuntimeMetadataFrom(source ConfigAPIKey) {
 	e.runtimeBaseURL = source.runtimeBaseURL
+	e.explicitAllowVertexSignaturesFalse = source.explicitAllowVertexSignaturesFalse
+	e.origin = source.origin
+	e.groupKeyIndexPlus1 = source.groupKeyIndexPlus1
 	if source.pool != nil {
 		poolCopy := *source.pool
 		e.pool = &poolCopy

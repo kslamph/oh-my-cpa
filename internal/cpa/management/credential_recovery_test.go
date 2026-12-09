@@ -14,6 +14,7 @@ import (
 )
 
 func TestCredentialRecoverySummaryBoundsEvidence(t *testing.T) {
+	t.Parallel()
 	var source CredentialRecoverySummary
 	if err := json.Unmarshal([]byte(`{"requires_sign_in":false,"renewal_state":"SYNTHETIC-SECRET","recovery_stage":"https://provider.test/?code=PRIVATE-CODE","access_token_expires_at":"2026-11-01T10:00:00+02:00","next_refresh_after":"SYNTHETIC-SECRET","inference_verified":false,"refresh_error":{"code":"SYNTHETIC-SECRET","http_status":999,"message":"PRIVATE-CODE","profile":{"access_token":"SYNTHETIC-SECRET"}},"next_action":"SYNTHETIC-SECRET"}`), &source); err != nil {
 		t.Fatal(err)
@@ -38,7 +39,70 @@ func TestCredentialRecoverySummaryBoundsEvidence(t *testing.T) {
 	}
 }
 
+func TestCredentialRecoverySummaryDisabledRenewalState(t *testing.T) {
+	t.Parallel()
+	t.Run("account_on_hold_disabled", func(t *testing.T) {
+		var source CredentialRecoverySummary
+		if err := json.Unmarshal([]byte(`{"requires_sign_in":false,"renewal_state":"disabled","recovery_stage":"loaded","adopted":true,"inference_verified":false,"renewal_verified":false,"refresh_error":{"code":"account_on_hold","http_status":400,"message":"SYNTHETIC-SECRET","profile":{"access_token":"PRIVATE-CODE"}}}`), &source); err != nil {
+			t.Fatal(err)
+		}
+		if !source.RecoverySupported() {
+			t.Fatalf("CPA v8.1.16 disabled renewal_state must mark recovery supported: %+v", source)
+		}
+		safe := source.SafeRecoverySummary()
+		if safe.RenewalState != "disabled" || safe.RequiresSignIn == nil || *safe.RequiresSignIn {
+			t.Fatalf("unexpected sanitized summary: %+v", safe)
+		}
+		if safe.RefreshError == nil || safe.RefreshError.Code != "account_on_hold" || safe.RefreshError.HTTPStatus != 400 {
+			t.Fatalf("unexpected refresh_error: %+v", safe.RefreshError)
+		}
+		raw, err := json.Marshal(safe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "SYNTHETIC-SECRET") || strings.Contains(string(raw), "PRIVATE-CODE") || strings.Contains(string(raw), `"message"`) || strings.Contains(string(raw), `"profile"`) {
+			t.Fatalf("unsafe material in serialized summary: %s", raw)
+		}
+	})
+
+	t.Run("non_restricted_disabled", func(t *testing.T) {
+		var source CredentialRecoverySummary
+		if err := json.Unmarshal([]byte(`{"requires_sign_in":false,"renewal_state":"disabled","adopted":true}`), &source); err != nil {
+			t.Fatal(err)
+		}
+		if !source.RecoverySupported() {
+			t.Fatalf("CPA v8.1.16 disabled credential must mark recovery supported: %+v", source)
+		}
+		safe := source.SafeRecoverySummary()
+		if safe.RenewalState != "disabled" {
+			t.Fatalf("RenewalState = %q, want %q", safe.RenewalState, "disabled")
+		}
+	})
+
+	t.Run("missing_requires_sign_in_stays_unsupported", func(t *testing.T) {
+		source := CredentialRecoverySummary{RenewalState: "disabled"}
+		if source.RecoverySupported() {
+			t.Fatalf("missing requires_sign_in must not report recovery supported: %+v", source)
+		}
+		if safe := source.SafeRecoverySummary(); safe.RenewalState != "disabled" {
+			t.Fatalf("RenewalState = %q, want %q", safe.RenewalState, "disabled")
+		}
+	})
+
+	t.Run("disabled_sanitizes_unrecognized_error_code", func(t *testing.T) {
+		source := CredentialRecoverySummary{
+			RenewalState: "disabled",
+			RefreshError: &CredentialRefreshError{Code: "account_on_hold SYNTHETIC-SECRET", HTTPStatus: 403},
+		}
+		safe := source.SafeRecoverySummary()
+		if safe.RenewalState != "disabled" || safe.RefreshError == nil || safe.RefreshError.Code != "refresh_failed" || safe.RefreshError.HTTPStatus != 403 {
+			t.Fatalf("unexpected sanitization result: %+v", safe)
+		}
+	})
+}
+
 func TestCredentialRecoverySummaryRefreshErrors(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, code, wantCode string
 		status, wantStatus   int
@@ -49,8 +113,22 @@ func TestCredentialRecoverySummaryRefreshErrors(t *testing.T) {
 		{"status upper bound", "refresh_outcome_unknown", "refresh_outcome_unknown", 599, 599},
 		{"status below bound", "refresh_outcome_unknown", "refresh_outcome_unknown", 399, 0},
 		{"status above bound", "refresh_outcome_unknown", "refresh_outcome_unknown", 600, 0},
+		{"antigravity terminal oauth grant", "antigravity_terminal_oauth_grant", "antigravity_terminal_oauth_grant", 401, 401},
+		{"account on hold", "account_on_hold", "account_on_hold", 400, 400},
+		{"secret bearing account hold", "account_on_hold https://provider.test/?token=SECRET", "refresh_failed", 400, 400},
+		{"tos violation", "tos_violation", "tos_violation", 403, 403},
+		{"validation required", "validation_required", "validation_required", 403, 403},
+		{"terminal unauthorized", "terminal_unauthorized", "terminal_unauthorized", 401, 401},
+		{"alternate token unauthorized", "alternate_token_unauthorized", "alternate_token_unauthorized", 401, 401},
+		{"unclassified unauthorized", "unclassified_unauthorized", "unclassified_unauthorized", 401, 401},
+		{"antigravity tos pool paused", "antigravity_tos_pool_paused", "antigravity_tos_pool_paused", 503, 503},
+		{"transient transport", "transient_transport", "transient_transport", 502, 502},
+		{"token revoked", "token_revoked", "token_revoked", 401, 401},
+		{"invalid client", "invalid_client", "invalid_client", 401, 401},
+		{"unauthorized", "unauthorized", "unauthorized", 401, 401},
 		{"unrecognized", "new_provider_error", "refresh_failed", 503, 503},
 		{"secret bearing", "refresh_outcome_unknown SYNTHETIC-SECRET", "refresh_failed", 401, 401},
+		{"secret bearing tos", "tos_violation https://appeal.test/?token=SECRET", "refresh_failed", 403, 403},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			source := CredentialRecoverySummary{RefreshError: &CredentialRefreshError{Code: test.code, HTTPStatus: test.status}}
@@ -63,9 +141,18 @@ func TestCredentialRecoverySummaryRefreshErrors(t *testing.T) {
 			}
 		})
 	}
+
+	// Every exported allowlisted code must survive SafeRecoverySummary unchanged.
+	for _, code := range AllowedRefreshErrorCodes {
+		safe := (CredentialRecoverySummary{RefreshError: &CredentialRefreshError{Code: code, HTTPStatus: 401}}).SafeRecoverySummary()
+		if safe.RefreshError == nil || safe.RefreshError.Code != code {
+			t.Fatalf("allowlisted code %q degraded to %+v", code, safe.RefreshError)
+		}
+	}
 }
 
 func TestCredentialErrorsPreserveCancellationWithoutRequestDetails(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		wrapped := &url.Error{Op: "POST", URL: "https://cpa.example.test/?state=PRIVATE-STATE", Err: cause}
 		safe := safeCredentialError(wrapped)
@@ -79,6 +166,7 @@ func TestCredentialErrorsPreserveCancellationWithoutRequestDetails(t *testing.T)
 // dropped before the answer, or a 2xx answer that cannot be read, is uncertain. A connection never
 // made is a plain failure. Neither carries the gateway's address.
 func TestVerifyAuthFileSeparatesUnansweredRequestsFromRefusals(t *testing.T) {
+	t.Parallel()
 	gateway := func(answer func(http.ResponseWriter)) string {
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			if request.URL.Path == "/v8/management"+MANAGEMENT_V8_PROBE_ENDPOINT {
@@ -123,6 +211,7 @@ func TestVerifyAuthFileSeparatesUnansweredRequestsFromRefusals(t *testing.T) {
 }
 
 func TestVerifyAuthFileDistinguishesVerificationNotApplied409(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name               string
 		status             int
@@ -194,6 +283,7 @@ func TestVerifyAuthFileDistinguishesVerificationNotApplied409(t *testing.T) {
 }
 
 func TestAuthFileHasClearedCredentialCooldown(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC)
 	boolPtr := func(value bool) *bool { return &value }
 

@@ -20,15 +20,17 @@ import (
 var ErrNotFound = sql.ErrNoRows
 
 type Repository struct {
-	db                    *DB
-	timezone              *timezone.Settings
-	timezoneMu            sync.Mutex
-	pricingSchemaReady    bool
-	pricingReviewReady    bool
-	upstreamMetadataReady bool
-	pricingSchemaCacheMu  sync.Mutex
-	analyticsRev          atomic.Uint64
-	analyticsMetaRev      atomic.Uint64
+	db                      *DB
+	timezone                *timezone.Settings
+	timezoneMu              sync.Mutex
+	pricingSchemaReady      bool
+	pricingReviewReady      bool
+	upstreamMetadataReady   bool
+	endpointProvenanceReady bool
+	pricingSchemaCacheMu    sync.Mutex
+	analyticsRev            atomic.Uint64
+	analyticsMetaRev        atomic.Uint64
+	cache                   *usageReadCache
 }
 
 // AnalyticsRevision returns a monotonically increasing process-local revision
@@ -68,7 +70,7 @@ func (r *Repository) bumpAnalyticsMetaRevision() {
 }
 
 func New(db *DB) *Repository {
-	return &Repository{db: db, timezone: timezone.New(timezone.ServerLocation())}
+	return &Repository{db: db, timezone: timezone.New(timezone.ServerLocation()), cache: newUsageReadCache()}
 }
 
 func (r *Repository) SQL() *sql.DB {
@@ -76,6 +78,15 @@ func (r *Repository) SQL() *sql.DB {
 		return nil
 	}
 	return r.db.SQL
+}
+
+// OptimizeQueryPlanner refreshes SQLite's planner statistics under the
+// repository's bounded analysis_limit. See (*DB).OptimizeQueryPlanner.
+func (r *Repository) OptimizeQueryPlanner(ctx context.Context, includeUnanalyzed bool) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository is not initialized")
+	}
+	return r.db.OptimizeQueryPlanner(ctx, includeUnanalyzed)
 }
 
 func (r *Repository) UpsertInstance(ctx context.Context, instance domain.CPAInstance) error {
@@ -108,6 +119,18 @@ func (r *Repository) GetInstance(ctx context.Context, id string) (domain.CPAInst
 	if r == nil || r.db == nil || r.db.SQL == nil {
 		return domain.CPAInstance{}, errors.New("repository is not initialized")
 	}
+	if err := ctx.Err(); err != nil {
+		return domain.CPAInstance{}, err
+	}
+	snapBefore, hasGate := r.mutationSnap()
+	if hasGate {
+		if cached, found, hit := r.getCachedInstance(id, snapBefore); hit {
+			if !found {
+				return domain.CPAInstance{}, fmt.Errorf("CPA instance %q: %w", id, sql.ErrNoRows)
+			}
+			return cached, nil
+		}
+	}
 	var instance domain.CPAInstance
 	var lastSeen sql.NullInt64
 	var lastError sql.NullString
@@ -123,6 +146,10 @@ func (r *Repository) GetInstance(ctx context.Context, id string) (domain.CPAInst
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			if hasGate {
+				snapAfter, _ := r.mutationSnap()
+				r.setCachedInstance(id, domain.CPAInstance{}, false, snapBefore, snapAfter)
+			}
 			return domain.CPAInstance{}, fmt.Errorf("CPA instance %q: %w", id, sql.ErrNoRows)
 		}
 		return domain.CPAInstance{}, fmt.Errorf("get CPA instance: %w", err)
@@ -131,6 +158,10 @@ func (r *Repository) GetInstance(ctx context.Context, id string) (domain.CPAInst
 	instance.LastError = lastError.String
 	instance.CreatedAt = time.Unix(createdAt, 0).UTC()
 	instance.UpdatedAt = time.Unix(updatedAt, 0).UTC()
+	if hasGate {
+		snapAfter, _ := r.mutationSnap()
+		r.setCachedInstance(id, instance, true, snapBefore, snapAfter)
+	}
 	return instance, nil
 }
 

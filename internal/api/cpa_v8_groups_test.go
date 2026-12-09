@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,7 +15,8 @@ import (
 var providerGroupSharedFields = map[string]bool{
 	"base-url": true, "priority": true, "prefix": true, "proxy-url": true, "headers": true,
 	"models": true, "excluded-models": true, "disable-cooling": true, "request-retry": true,
-	"request-scoped-errors": true, "connection-pool": true,
+	"request-scoped-errors": true, "connection-pool": true, "allow-vertex-signatures": true,
+	"disable-image-generation": true,
 }
 
 // serveProviderGroups answers the v8 configuration routes a provider write
@@ -43,7 +45,8 @@ func serveProviderGroups(writer http.ResponseWriter, request *http.Request, list
 			return false
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		if len(*list) == 0 {
+		groups, hasStored := storedGroups[family]
+		if len(*list) == 0 && (!hasStored || len(groups) == 0) {
 			writer.WriteHeader(http.StatusNotFound)
 			_, _ = writer.Write([]byte(`{"error":"not_found"}`))
 			return true
@@ -57,7 +60,6 @@ func serveProviderGroups(writer http.ResponseWriter, request *http.Request, list
 			_, _ = writer.Write([]byte(`{"status":"ok"}`))
 			return true
 		}
-		groups, hasStored := storedGroups[family]
 		if !hasStored {
 			groups = groupFlatList(family, genericEntries(*list))
 		}
@@ -153,7 +155,7 @@ func flattenGroups(family string, groups []map[string]any, previous []map[string
 				}
 			}
 		}
-		return fmt.Sprintf("gen-%v", apiKey)
+		return fmt.Sprintf("gen-%x", sha256.Sum256([]byte(fmt.Sprint(apiKey))))
 	}
 	out := []map[string]any{}
 	for _, group := range groups {

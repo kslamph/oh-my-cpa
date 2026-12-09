@@ -16,7 +16,7 @@ import (
 const (
 	// PricingUsageWindow is the traffic shown beside each price.
 	PricingUsageWindow = 30 * 24 * time.Hour
-	// PricingProfileWindow is the traffic a cost preview samples for a typical request.
+	// PricingProfileWindow is the traffic an agent pricing read samples for a typical request.
 	PricingProfileWindow = 7 * 24 * time.Hour
 	// pricingPageSize bounds every paged pricing read an agent makes.
 	pricingPageSize = 20
@@ -324,6 +324,8 @@ type UpstreamRef struct {
 	Name             string  `json:"name"`
 	PromptPricePer1M float64 `json:"prompt_price_per_1m"`
 	CompletionPer1M  float64 `json:"completion_price_per_1m"`
+	EndpointProvider string  `json:"endpoint_provider,omitempty"`
+	EndpointTag      string  `json:"endpoint_tag,omitempty"`
 }
 
 type UnpricedModel struct {
@@ -414,8 +416,11 @@ func (s *Service) OverviewPricing(ctx context.Context, input OffsetInput) (Prici
 				suggestions, _ = s.Pricing.Suggestions(ctx, model, 2)
 			}
 			for _, suggestion := range suggestions {
-				item.Suggestions = append(item.Suggestions, UpstreamRef{ID: suggestion.ID, Name: suggestion.Name,
-					PromptPricePer1M: suggestion.PromptPricePer1M, CompletionPer1M: suggestion.CompletionPer1M})
+				item.Suggestions = append(item.Suggestions, UpstreamRef{
+					ID: suggestion.ID, Name: suggestion.Name,
+					PromptPricePer1M: suggestion.PromptPricePer1M, CompletionPer1M: suggestion.CompletionPer1M,
+					EndpointProvider: suggestion.EndpointProvider, EndpointTag: suggestion.EndpointTag,
+				})
 			}
 			output.Unpriced = append(output.Unpriced, item)
 		}

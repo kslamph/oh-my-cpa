@@ -1,0 +1,333 @@
+/* The live routing card. The drawing - tiles, hairline lanes, travelling requests, the light a
+   request leaves on a tile - is the routing wire language (`RoutingWire.module.css`); this sheet
+   places it. Three columns stand on one plane: the clients that called, the models they named, and
+   the credentials CPA sent each attempt to. The plane keeps one height whatever the traffic, so the board under it never moves. */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.live-dot-on {
+  background: var(--success);
+}
+
+/* The minute's figures, set as quietly as the title they share a line with: each a caption label
+   and its rolling figure on one baseline, the figure alone in the reading ink. The map stays the
+   card's subject; this is its legend. */
+.pulse {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: 16px;
+}
+
+.pulse-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.pulse-label {
+  color: var(--muted);
+}
+
+/* The rolling figure carries its own 0.25em roll mask above and below; the negative margin hands
+   that room back so the line keeps the caption's height. */
+.pulse-value {
+  min-width: var(--pulse-slot);
+  margin: -0.25em 0;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Each reading holds its place for the width its own figures reach in the live minute, measured in
+   the value's monospace `ch` because that is the grid the digits sit on: a count of requests or a
+   cached share loses and gains a digit every few seconds, and a reading sized to its content would
+   drag every reading beside it along as it rolled. A figure wider than its usual range still grows
+   rather than being cut. */
+.pulse-stat[data-metric='requests'] {
+  --pulse-slot: 5ch;
+}
+
+.pulse-stat[data-metric='tokens'] {
+  --pulse-slot: 6ch;
+}
+
+.pulse-stat[data-metric='tps'] {
+  --pulse-slot: 5ch;
+}
+
+.pulse-stat[data-metric='cache'] {
+  --pulse-slot: 6ch;
+}
+
+/* A narrow card: the line drops under the title and spreads its four readings across the width,
+   so each has room to grow a digit without nudging the rest. */
+@container routingmap (width < 640px) {
+  .pulse {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+}
+
+/* A phone held upright: each label sits over its figure, still one quiet row of four. */
+@container routingmap (width < 360px) {
+  .pulse-stat {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+}
+
+.alert {
+  margin-block: 0;
+}
+
+/* ---- Map ---- */
+
+.map {
+  position: relative;
+  min-width: 0;
+  isolation: isolate;
+}
+
+/* A faint dot grid gives the lanes a plane to travel on; it fades out toward the edges so the
+   panel's edge stays the only hard line. */
+.map::before {
+  position: absolute;
+  z-index: -1;
+  content: '';
+  pointer-events: none;
+  inset: 0;
+  background-image: radial-gradient(color-mix(in srgb, var(--fg) 13%, transparent) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+  background-position: center;
+  mask-image: radial-gradient(ellipse 62% 70% at 50% 50%, #000 25%, transparent 100%);
+}
+
+.plane {
+  position: relative;
+}
+
+.lanes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* A card is placed by a transform to its corner (RoutingMap.tsx), so a reflow glides it on the
+   compositor while its lanes are redrawn from the same numbers in the same frame. Every column draws
+   the same card: the mark on its leading edge, the name, and one quiet line under it. */
+.node {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  grid-template-columns: var(--tile-size) minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  width: var(--card-width);
+  height: var(--card-height);
+  padding: 4px 12px 4px 4px;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: var(--shadow-edge);
+  will-change: transform;
+}
+
+/* The mark sits on a quiet well 4px inside the card, its corner concentric with the card's. The
+   shared wire tile is raised; a card's mark is set into the card instead. */
+.mark-well,
+:global(:root[data-theme-mode='light']) .mark-well {
+  position: static;
+  width: var(--tile-size);
+  height: var(--tile-size);
+  border-radius: var(--radius-md);
+  background: var(--thread-field);
+  box-shadow: none;
+}
+
+/* A resting credential steps back while CPA sends it nothing. */
+.node-resting .mark-well > *,
+.node-resting .row-name {
+  opacity: 0.55;
+}
+
+/* The light a request leaves on a card as it docks, and the verdict it comes back with, held inside
+   the card: its edge catches the light and its face takes a flat wash of the tone. A tile's drop glow
+   would spill under a card this wide. routingPackets.ts drives the opacity, so the card never
+   repaints. */
+.card-halo {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--map-light) 60%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--map-light) 12%, transparent);
+}
+
+.card-wash {
+  background: linear-gradient(to right, var(--wash-color), transparent 70%);
+}
+
+.row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.row-name {
+  overflow: hidden;
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-weight: 500;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 16px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The identifier gives way first, so a rest's countdown and a refusal count always read whole. */
+.row-meta > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-meta > :not(:first-child) {
+  flex: none;
+}
+
+.row-failures {
+  flex: none;
+  color: var(--danger);
+}
+
+/* The map measures the panel's body, so the body is the box its width queries read: the empty
+   state below then picks its height by the same width the map picks its metrics by. */
+.panel :global([data-slot='panel-body']) {
+  container: routingmap / inline-size;
+}
+
+/* A quiet minute keeps the map's place, so the board under it never moves as traffic stops and
+   returns. The heights are routingMetrics(width).planeHeight on either side of COMPACT_MAP_WIDTH. */
+.empty {
+  justify-content: center;
+  min-height: 320px;
+}
+
+@container routingmap (width < 480px) {
+  .empty {
+    min-height: 272px;
+  }
+}
+
+/* ---- First read ---- */
+/* The enclosing `.map` carries `.placeholder-wave` so the lanes and node cards breathe together
+   on a single compositor layer instead of animating each SVG path on the main thread. */
+.lane-placeholder {
+  stroke-dasharray: 4 5;
+}
+
+
+/* A phone: each card is its mark alone, so three columns keep their lanes' run; the name is read
+   by a screen reader and shown by the tooltip. */
+.plane-compact .node {
+  grid-template-columns: var(--tile-size);
+  padding: 4px;
+}
+
+.plane-compact .row-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A compact credential that rests or refuses says so on its mark as well as in its readout: a ring
+   for a rest (the mark is also dimmed), a filled dot for a refusal, so the state is a shape and not
+   only a colour. */
+.corner-mark {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
+}
+
+.corner-resting {
+  border: 2px solid var(--warn);
+  background: var(--bg);
+}
+
+.corner-refusing {
+  background: var(--danger);
+}
+
+/* A compact card opens its readout by keyboard as well as by tap. */
+.plane-compact .node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:global(:root[data-reduced-motion='true']) {
+  .lane-placeholder {
+    animation: none;
+  }
+}

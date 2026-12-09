@@ -1,0 +1,80 @@
+.source-tabs { margin-bottom: 16px; }
+
+.filters { margin-bottom: 16px; }
+
+.search { margin-bottom: 12px; }
+
+.groups {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 10px;
+  max-height: 420px;
+  padding: 4px 2px;
+  overflow-y: auto;
+}
+
+.grid-empty {
+  grid-column: 1 / -1;
+  padding: 40px 0;
+}
+
+.tile {
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 4px;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  cursor: pointer;
+  user-select: none;
+  transition: var(--select-transition);
+}
+
+.tile:hover {
+  box-shadow: var(--shadow-raised);
+}
+
+.tile[aria-pressed="true"]:hover {
+  box-shadow: var(--shadow-selected);
+}
+
+.tile:active {
+  transform: scale(var(--press-scale));
+}
+
+.tile[aria-pressed="true"] {
+  box-shadow: var(--shadow-selected);
+  background: var(--select-surface);
+}
+
+/* Holds the glyph's box until the tile scrolls into view and the icon is requested. */
+.tile-placeholder {
+  width: 28px;
+  height: 28px;
+}
+
+.tile-name {
+  width: 100%;
+  padding: 0 4px;
+  overflow: hidden;
+  color: var(--fg);
+  font-size: var(--text-caption);
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile[aria-pressed="true"] .tile-name {
+  color: var(--accent);
+  font-weight: 600;
+}

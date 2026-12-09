@@ -12,7 +12,7 @@ Start with this file and the task's source files. Read only the guide relevant t
 
 | Task | Read |
 | --- | --- |
-| Domain terminology | [CONTEXT.md](CONTEXT.md) |
+| Domain terminology | [Domain language](docs/dev/domain-language.md) |
 | Architecture or security boundaries | [Architecture](docs/dev/architecture.md) |
 | Local setup and contribution | [Contributing](CONTRIBUTING.md) |
 | Testing pyramid, commands or CI | [Testing](docs/dev/testing.md) |
@@ -70,13 +70,16 @@ and operator procedures.
   - `internal/cpa/`: Gateway v8 management client, lossless YAML patching (`configyaml`), credential discovery.
   - `internal/repository/`: Single-writer SQLite WAL persistence, forward-only migrations (`internal/repository/migrations/`), encrypted fields and backups.
   - `internal/ingest/`, `internal/usage/`, `internal/pricing/`, `internal/quota/`: Usage ingestion, token accounting, versioned price book, and quota observation/warmup.
-- **Frontend structure (`web/src/`)**:
-  - `pages/`: Route-level views loaded through `App.tsx` and `PageLoading.tsx`.
-  - `components/ui/`: Headless `shadcn/ui` primitives backed by `@base-ui/react` and styled with OMC palette tokens.
-  - `components/common/` & `components/feedback/`: Shared console primitives (`AppModal`, `ConfirmAction`, `NumberInput`, `SearchSelect`, `RowReorder`, `RefreshButton`, `Notice`, `useToast`, etc.). Always reuse shared primitives before building page-local controls.
-  - `api/` & `hooks/`: Typed HTTP client and React Query hooks.
-  - `types/`: Domain models and pure state/derivation helpers.
-  - `theme/` & `i18n/`: Tokenized palette/theme projection and multi-locale catalogs registered in `web/src/i18n/language.ts`.
+- **JavaScript workspaces (`apps/` + `packages/`)**:
+  - `apps/web/`: The React console (Vite, Vitest) whose build syncs into `internal/web/dist`.
+  - `apps/site/`: The Cloudflare Workers Assets public site; its Fumadocs app lives in `apps/site/docs/`.
+  - `packages/config/`: Shared `tsconfig` presets and the Vitest pool preset, consumed by path rather than by package name.
+- **Frontend structure (`apps/web/src/`)**:
+  - `features/`: One directory per product domain (`dashboard`, `usage`, `oauth`, `quota`, `insights`, `trends`, `ranking`, `agent`, `config`, `plugins`, `system`, …). Each holds its route page, the components only it uses, and its logic.
+  - `shared/`: Everything more than one feature consumes — `components/ui/` (headless `shadcn/ui` primitives backed by `@base-ui/react`), `components/common/` & `components/feedback/` (shared console primitives: `AppModal`, `ConfirmAction`, `NumberInput`, `SearchSelect`, `RowReorder`, `RefreshButton`, `Notice`, `useToast`, …), `api/`, `hooks/`, `types/`, `theme/`, `i18n/`, `charts/`, `motion/`, `assets/` and `utils/`.
+  - `generated/`: Machine-generated catalogs; regenerate them, never hand-edit.
+  - Always reuse a shared primitive before building a page-local control, and put a new domain helper in the feature that owns it rather than in `shared/`.
+  - The typed HTTP client is `shared/api/client.ts`; domain models and pure derivations live in `shared/types/` when shared, in the feature otherwise. Multi-locale catalogs are registered in `shared/i18n/language.ts`.
 - **Security & data invariants**:
   - Never expose raw keys, OAuth tokens or auth files in ordinary DTOs, logs, preferences or browser storage. Caller keys use masks and keyed-HMAC identities, never masks as join keys. CPA's management key is the one deliberate exception: the console mirrors it into the CPAMC-compatible browser storage that plugin pages written for CPAMC read, and puts it nowhere else.
   - Sensitive operations fail closed when their required audit record cannot be written.
@@ -86,8 +89,8 @@ and operator procedures.
   - Only the updater container holds the Docker socket; the console stays socket-free, read-only and unprivileged. OMC updates verify Ed25519-signed manifests and pull by digest.
   - The production SPA is embedded into the Go binary (`internal/web`). Both root (`/`) and configured `OMCPA_BASE_PATH` must work.
 - **Public site (`omc.junze.dev`)**:
-  - `deploy/site/`: Cloudflare Workers Assets configuration (`oh-my-cpa-site`) assembling `/` and `/zh/` (`landing/render.mjs`, static bilingual HTML), `/docs/` (bilingual EN/ZH Fumadocs static export synced from canonical `docs/`, with per-page Markdown and `llms.txt`), `/api-reference/` (standalone Scalar UI + `swagger.json`), `/demo/` (`stageDemo({ basePath: '/demo' })`), `/og/` social cards (`pnpm site:social-cards`), `sitemap.xml` and `robots.txt`.
-  - `scripts/sync-docs-site.mjs` & `scripts/build-site.mjs`: Single-source docs sync (`DOCS_SECTIONS` owns the docs navigation, simple to advanced) and static site bundler (`pnpm build:docs`, `pnpm build:api-reference`, `pnpm build:site`).
+  - `apps/site/`: Cloudflare Workers Assets configuration (`oh-my-cpa-site`) assembling `/` and `/zh/` (`landing/render.mjs`, static bilingual HTML), `/docs/` (bilingual EN/ZH Fumadocs static export synced from canonical `docs/`, with per-page Markdown and `llms.txt`), `/api-reference/` (standalone Scalar UI + `swagger.json`), `/demo/` (`stageDemo({ basePath: '/demo' })`), `/og/` social cards (`pnpm site:social-cards`), `sitemap.xml` and `robots.txt`.
+  - `scripts/build/sync-docs-site.mjs` & `scripts/build/build-site.mjs`: Single-source docs sync (`DOCS_SECTIONS` owns the docs navigation, simple to advanced) and static site bundler (`pnpm build:docs`, `pnpm build:api-reference`, `pnpm build:site`).
 - **OpenAPI / Swagger contract (`docs/openapi/swagger.json`)**:
   - Every `/api` route registered in `internal/api/handler.go` MUST carry `swaggo` annotations (`@Summary`, `@Description`, `@Tags`, `@Param`, `@Success`, `@Failure`, `@Security`, `@Router` relative to `@BasePath /api`) referencing explicit, safe DTO structs (never unprojected domain/repository/secret-bearing models or inline `map[string]any` payloads for documented responses).
   - After adding, modifying, or removing any `/api` handler, route, or DTO, regenerate `docs/openapi/swagger.json` with `pnpm openapi:generate` and commit the updated spec.
@@ -99,30 +102,70 @@ To keep local feedback and CI fast, follow the 3-tier testing pyramid in [Testin
 
 1. **Tier 1 — Pure Logic & Go Unit Tests (default layer)**:
    - Backend logic, SQLite persistence, and API handlers live in `*_test.go` beside the package. Fresh SQLite test databases automatically use the cached post-migration bootstrap snapshot; avoid re-seeding multi-thousand-row demo fixtures outside `internal/demo` and `demo_export_test.go`.
-   - Frontend pure derivations, reducers, and HTTP contract fixtures live in `web/tests/logic/*.test.ts` and `web/tests/*.contract.test.ts` (Vitest `logic` project, Node environment, `isolate: false`).
+   - Frontend pure derivations, reducers, and HTTP contract fixtures live in `apps/web/tests/logic/*.test.ts` and `apps/web/tests/*.contract.test.ts` (Vitest `logic` project, Node environment, `isolate: false`).
    - **Rule**: Extend existing domain test files instead of creating a new micro-test file for a single helper function. Do not write tests for speculative edge cases or trivial getters/formatters.
-2. **Tier 2 — Component Wiring Tests (`web/tests/*.component.test.tsx`)**:
+2. **Tier 2 — Component Wiring Tests (`apps/web/tests/*.component.test.tsx`)**:
    - Exercised in Vitest `components` (jsdom, `isolate: false`, via `renderWithOmc`).
    - Use only for non-trivial stateful React/UI primitive workflows (form drafts, optimistic rollback, multi-step dialogs, keyboard focus).
    - **Rule**: Never mount full pages in jsdom just to test static rendering, copy strings, CSS class names, or pure view-model derivations that belong in Tier 1.
-3. **Tier 3 — Built-Artifact Browser Acceptance (`scripts/browser-acceptance.mjs`)**:
+3. **Tier 3 — Built-Artifact Browser Acceptance (`scripts/verify/browser-acceptance.mjs`)**:
    - Runs Playwright Chromium against the real compiled Go binary, embedded SPA, SQLite, and fake CPA (`pnpm verify:browser:smoke` for PRs, `pnpm verify:browser` for full acceptance).
    - **Rule**: Do not maintain a mocked dev-server Playwright probe suite. Do not reintroduce per-feature browser probe scripts or use Playwright to test CSS geometry, static copy, or isolated component states already covered by Tier 1/2.
 
 ## Verification workflow
 
 - `pnpm test:fast`: Fast local verification (`pnpm type-check && pnpm test:logic && go test -short ./...`). Runs in seconds without building the binary or launching a browser.
-- `pnpm verify:docs`: Verifies repository links (`pnpm check-docs`), Fumadocs TypeScript types (`pnpm type-check:docs`), bilingual static export (`pnpm build:docs`), and docs sync/staging tests (`scripts/build-site.test.mjs`).
+- `pnpm verify:docs`: Verifies repository links (`pnpm check-docs`), Fumadocs TypeScript types (`pnpm type-check:docs`), bilingual static export (`pnpm build:docs`), and docs sync/staging tests (`scripts/build/build-site.test.mjs`).
 - `pnpm openapi:generate` / `pnpm check:openapi`: Regenerates `docs/openapi/swagger.json` via the pinned `swag` Go tool (`go tool swag`) or verifies it is up to date without mutating the worktree.
-- `pnpm test:frontend`: Runs all Vitest `logic` and `components` suites (`~20s`). For targeted iteration, run `pnpm exec vitest run --config web/vitest.config.ts <file>`.
+- `pnpm test:frontend`: Runs all Vitest `logic` and `components` suites (`~20s`). For targeted iteration, run `pnpm exec vitest run --config apps/web/vitest.config.ts <file>`.
 - `pnpm verify:browser:smoke`: Builds the embedded SPA + Go binary and runs the fast end-to-end Chromium smoke check.
 - `pnpm verify`: Runs `test:fast`, `test:components`, and `verify:build` (`type-check`, `build`, `check:bundle`).
 - Agents commit or push only when explicitly asked by the user.
 
+## Pull request & release notes contract
+
+GitHub Releases append native generated notes (`gh release create --generate-notes`) below the Docker and native delivery header using `.github/release.yml`. Every PR authored by an agent or contributor must obey this contract so release notes stay high-signal and accurately categorized:
+
+- **PR title format & length**:
+  - Must follow Conventional Commits: `<type>(<scope>): <summary>` (or `<type>: <summary>` for repository-wide changes; optional `!` before `:` for breaking changes).
+  - **Hard limit: ≤ 72 characters** for the entire PR title (including type and scope).
+  - **End-user readable**: Write the summary in concise, imperative English describing the user-visible capability, performance gain, or bug fixed. Never include internal debugging chatter, trial-and-error notes, temporary probe names, or bare issue numbers as the summary.
+  - Use established scopes (`web`, `quota`, `config`, `usage`, `dashboard`, `oauth`, `pricing`, `api-connections`, `providers`, `trends`, `ranking`, `insights`, `agent`, `api`, `sqlite`, `site`, `demo`, `docs`, `release`, `ci`, `repo`).
+  - `refactor:` PRs are included in release notes under **Other Changes**; if a refactor is purely internal with no user-visible or operational impact, attach `ignore-for-release` (and if it delivers a new feature or measurable runtime speedup, prefer `feat:` or `perf:`). Conversely, if a `perf` or `fix` change only affects CI, tests, or non-shipping tooling, use `ci:` / `test:` or attach `ignore-for-release`.
+- **Label mapping & release-notes routing** (mirrors `.github/release.yml` and `.github/workflows/pr-labeler.yml`):
+
+| PR title prefix | GitHub label | Release notes section |
+| --- | --- | --- |
+| `feat:` | `feat` | Highlights & New Features (also accepts `enhancement`) |
+| `perf:` | `perf` | Highlights & New Features |
+| `fix:` | `fix` | Bug Fixes (also accepts `bug`) |
+| `refactor:` | `refactor` | Other Changes (`*`) |
+| `revert:` / `Revert "..."` | *(none)* | Other Changes (`*`) |
+| `chore:`, `build:`, `style:` | `chore` | Excluded |
+| `docs:` | `docs` | Excluded (also excludes `documentation`) |
+| `test:` | `test` | Excluded |
+| `ci:` | `ci` | Excluded |
+| *(any prefix)* + `ignore-for-release` | `ignore-for-release` | Excluded (overrides all categories) |
+
+- **When to add `ignore-for-release`**:
+  - Purely internal `refactor:` PRs with no user-visible or operational impact.
+  - Follow-up fixes for an unreleased feature introduced since the previous release tag.
+  - Internal CI, test-harness, or developer-tooling changes titled `perf:` or `fix:` that do not affect the shipped binary, container image, or console.
+  - Reverts of internal or unreleased changes.
+  - Routine `chore(release): prepare vX.Y.Z` and automated `chore(docs): refresh README screenshots` PRs are already excluded by the `chore` label.
+- **Explicit labeling on PR creation (do not rely solely on CI)**:
+  - Always pass `--label <type>` explicitly when running `gh pr create` (plus `--label ignore-for-release` when excluding, and `--label full-ci` when full CI is required):
+    ```bash
+    gh pr create --title "feat(quota): update OAuth quota from response headers" --label feat --body "..."
+    ```
+  - Setting labels at creation time categorizes the PR immediately rather than relying solely on CI fallback. Note that `gh pr create` applies `--label` in a second API request after the PR exists, which can emit a `labeled` event that cancels the initial `opened` CI run.
+  - `.github/workflows/pr-labeler.yml` acts as the automated guardrail on `opened`, `edited`, and `reopened`: it ensures the matching type label is present, removes stale managed type labels when a PR title prefix changes, warns on unrecognized prefixes or titles over 72 characters, and leaves orthogonal labels (`ignore-for-release`, `full-ci`, `bug`, `enhancement`, etc.) untouched. If you change a PR title's type, update its label immediately as well.
+
 ## Code style & documentation hygiene
 
-- Write all technical documentation (`AGENTS.md`, `CONTEXT.md`, `CONTRIBUTING.md`, English guides under `docs/`) and code comments in English. Only `README.zh-CN.md`, `docs/zh/**`, and `web/src/i18n/locales/zh*` use Chinese.
+- Write all technical documentation (`AGENTS.md`, `CONTRIBUTING.md`, English guides under `docs/`) and code comments in English. Only `README.zh-CN.md`, `docs/zh/**`, and `apps/web/src/shared/i18n/locales/zh*` use Chinese.
 - Corners use the five-step scale (`--radius-xs|sm|md|lg|xl`, `RADIUS` in TypeScript) by role, never a literal length, and nested shapes stay concentric (inner = outer − gap); see [Design](docs/dev/design.md#corners).
+- Text sits on the six-step type scale by role (`--text-caption|body|title|heading|figure|display`, `TEXT` in TypeScript) at weight 400, 500 or 600, and takes one of two roles: `--font-ui` (with `font-variant-numeric: tabular-nums` whenever digits must align) for all labels, prose, controls, KPI figures, counts, prices, metrics, chart ticks, dates and durations; `--font-mono` strictly for code and machine-parsed identifiers (model ids, keys/masks, request/session ids, hashes, paths, URLs, config keys, headers, raw logs); see [Design](docs/dev/design.md#typography).
 - Edges are shadows, not borders: a surface takes `--shadow-edge|raised|float|overlay`, a control `--shadow-control`, a field or track `--shadow-well`, and a state recolours the ring. Ring strength is solved per palette (`EDGE_STEPS`), so never hand-tune one surface's shadow; see [Design](docs/dev/design.md#edges-and-elevation).
 - A selected thing is picked up and lit (`--shadow-selected` + `--select-surface`, `--select-transition`), never outlined; the accent ring is for keyboard focus alone. Buttons follow the variant table (primary once per view, `active` for a pressed toggle, `ghost` for row and inline actions, icon-only tools as `ToolButton`); see [Design](docs/dev/design.md#buttons).
 - A control is one height on every pointer (32px, `sm` 28px; touch widens the hit area, never the control), tags share one geometry, and a state never moves what is already on screen (docked `SelectionBar`, shrinking search, tooltip over notice); see [Design](docs/dev/design.md#composition-and-shared-controls).
@@ -132,6 +175,6 @@ To keep local feedback and CI fast, follow the 3-tier testing pyramid in [Testin
 - A tooltip is a last resort: it names an icon-only control, explains a disabled one, completes truncated text, or reads an exact value or a data mark. It never repeats visible text or explains how to click. More than one fact is a `TipCard` (heading, label/value rows, notes) rendered by `TooltipReadout`, never a joined string; see [Design](docs/dev/design.md#tooltips).
 - Read only declared tokens (no `var(--x, fallback)` for a token that does not exist), keep `--meta` for quiet prose rather than anything pressable, key motion on `data-reduced-motion` rather than `prefers-reduced-motion`, and use 900px for shell-shaped rules and 640px only for phone content; see [Design](docs/dev/design.md#small-screens-keyboard-and-touch).
 - Keep external contract spellings (`JSON`, `SQL`, CPA YAML fields) exact. Use `is`/`has`/`can`/`should` prefixes for booleans and kebab-case CSS module classes via `styles['class-name']`.
-- User-visible copy belongs in every registered locale catalog under `web/src/i18n/locales/` (see `web/src/i18n/language.ts`).
+- User-visible copy belongs in every registered locale catalog under `apps/web/src/shared/i18n/locales/` (see `apps/web/src/shared/i18n/language.ts`). Follow the casing and voice contract in `apps/web/src/shared/i18n/STYLE.md`: `en` and `ms` use Title Case for navigation entries (`nav.*`), page titles, and references to named console pages, and sentence case for ordinary labels, buttons, section headings, and prose (`pnpm check-i18n` enforces nav/page-title casing and parity).
 - **No defensive copy or condition enumeration**: When authoring UI subtitles, descriptions, and hints, never write defensive disclaimers (e.g. "不是xxx", "并非xxx"), fallback/empty-state condition enumeration (e.g. "为空时xxx，为xx时xxx", "0 表示xxx", "留空则xxx"), or operational commands (e.g. "修改后需重启"). State capabilities directly in a single calm sentence; let placeholders, units, and control defaults communicate fallback behavior. If a control is self-explanatory (ports, paths, URLs with placeholders, standard switches), omit the subtitle entirely.
 - Prefer self-documenting code, types, tests, and adjacent comments over standalone prose. Update `docs/` only when an architectural boundary, operator procedure, or public contract actually changes. Never append migration numbers, internal function names, or historical change logs to operational docs.

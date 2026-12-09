@@ -1,10 +1,10 @@
 <div align="center">
 
 <a href="#gh-light-mode-only">
-  <img src="web/src/assets/brand/omc-wordmark-light.svg#gh-light-mode-only" alt="Oh-My-CPA" width="340">
+  <img src="apps/web/src/shared/assets/brand/omc-wordmark-light.svg#gh-light-mode-only" alt="Oh-My-CPA" width="340">
 </a>
 <a href="#gh-dark-mode-only">
-  <img src="web/src/assets/brand/omc-wordmark-dark.svg#gh-dark-mode-only" alt="Oh-My-CPA" width="340">
+  <img src="apps/web/src/shared/assets/brand/omc-wordmark-dark.svg#gh-dark-mode-only" alt="Oh-My-CPA" width="340">
 </a>
 
 ### 集中管理 API、OAuth 与路由，可视化观测请求、配额与成本
@@ -22,7 +22,7 @@
 
 <br />
 
-**[Live Demo](https://omc-demo.junze.dev)** ·
+**[Live Demo](https://omc.junze.dev/demo/)** ·
 **[在线文档](https://omc.junze.dev/docs/zh/)** ·
 **[API 参考](https://omc.junze.dev/api-reference/)** ·
 [快速开始](#快速开始) ·
@@ -31,54 +31,75 @@
 
 <br />
 
-<a href="https://omc-demo.junze.dev">
+<a href="https://omc.junze.dev/demo/">
   <img src="docs/images/readme/hero-split.zh.webp" alt="Oh My CPA 仪表盘，左半为浅色主题，右半为深色主题" width="100%">
 </a>
 
 </div>
 
-**Oh My CPA**（OMC）是面向 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) **v8+** 的自托管 Web 控制台与用量可观测层，基于 `shadcn/ui` 构建并适配桌面端与移动端。OMC 集中管理提供商、OAuth 账号、可视化路由与插件生态，并提供实时请求记录、基于 OpenRouter 的定价分析、额度窗口预热以及内置 Agent/MCP 工作流；所有敏感数据采用 AES-GCM 静态加密，每次写入配置前自动备份且全程审计。
+**Oh My CPA**（OMC）是面向 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) **v8+** 的自托管 Web 控制台与用量可观测层，基于 `shadcn/ui` 构建并适配桌面端与移动端。OMC 集中管理 API 接入、OAuth 账号、可视化路由与插件生态，并提供实时请求记录、基于 OpenRouter 的定价分析、额度窗口预热以及内置 Agent/MCP 工作流；所有敏感数据采用 AES-GCM 静态加密，每次写入配置前自动备份且全程审计。
 
 > [!TIP]
-> 立即体验 **[Live Demo](https://omc-demo.junze.dev)**，阅读完整 **[中文文档站](https://omc.junze.dev/docs/zh/)** 或浏览 **[API 接口参考](https://omc.junze.dev/api-reference/)**。
+> 立即体验 **[Live Demo](https://omc.junze.dev/demo/)**，阅读完整 **[中文文档站](https://omc.junze.dev/docs/zh/)** 或浏览 **[API 接口参考](https://omc.junze.dev/api-reference/)**。
 
 ## 界面一览
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/images/readme/usage-events.zh.webp" alt="请求记录：每条请求的耗时、Token 与费用">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/usage-events.narrow.zh.webp">
+  <img src="docs/images/readme/usage-events.zh.webp" alt="请求记录：每条请求的耗时、Token 与费用">
+</picture>
 <p align="center"><b>请求记录</b><br />按模型、提供商、密钥、状态与费用筛选每条请求</p>
 </td>
 <td width="50%" valign="top">
-<img src="docs/images/readme/pricing.zh.webp" alt="带匹配筛选、渠道筛选和近 30 天费用的模型定价列表">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/pricing.narrow.zh.webp">
+  <img src="docs/images/readme/pricing.zh.webp" alt="带匹配筛选、渠道筛选和近 30 天费用的模型定价列表">
+</picture>
 <p align="center"><b>模型定价</b><br />OpenRouter 自动匹配、渠道倍率与自定义阶梯价目表</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/images/readme/insights.zh.webp" alt="洞察：多维度用量对比与趋势分析">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/insights.narrow.zh.webp">
+  <img src="docs/images/readme/insights.zh.webp" alt="洞察：多维度用量对比与趋势分析">
+</picture>
 <p align="center"><b>洞察分析</b><br />多维度对比密钥、模型、提供商用量及流量去向</p>
 </td>
 <td width="50%" valign="top">
-<img src="docs/images/readme/agent.zh.webp" alt="智能体：内置对话助手与交互式管理">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/agent.narrow.zh.webp">
+  <img src="docs/images/readme/agent.zh.webp" alt="智能体：内置对话助手与交互式管理">
+</picture>
 <p align="center"><b>智能体与 MCP</b><br />自然语言查询用量与带人工审批的安全操作</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/images/readme/oauth-management.zh.webp" alt="OAuth 凭据及其状态与配额">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/oauth-management.narrow.zh.webp">
+  <img src="docs/images/readme/oauth-management.zh.webp" alt="OAuth 凭据及其状态与配额">
+</picture>
 <p align="center"><b>OAuth 与窗口预热</b><br />统一管理账号、窗口容量推算与定时预热任务</p>
 </td>
 <td width="50%" valign="top">
-<img src="docs/images/readme/ai-providers.zh.webp" alt="AI 提供商列表、启停开关与流量">
-<p align="center"><b>AI 提供商</b><br />端点、模型、优先级与网关级启停开关</p>
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/api-connections.narrow.zh.webp">
+  <img src="docs/images/readme/api-connections.zh.webp" alt="API 接入列表、启停开关与流量">
+</picture>
+<p align="center"><b>API 接入</b><br />配置上游端点、协议、模型、密钥和优先级，管理启停；兼容端点可免填密钥</p>
 </td>
 </tr>
 </table>
 
 <div align="center">
-  <img src="docs/images/readme/mobile.zh.webp" alt="手机上的仪表盘、请求记录与 OAuth 管理" width="88%">
+  <picture>
+    <source media="(max-width: 480px)" srcset="docs/images/readme/mobile.narrow.zh.webp">
+    <img src="docs/images/readme/mobile.zh.webp" alt="手机尺寸屏幕上的控制台布局" width="88%">
+  </picture>
   <p><b>桌面与移动端</b><br />全路由一致的响应式控制台体验</p>
 </div>
 
@@ -117,7 +138,7 @@ docker compose up -d
 
 ## 核心特性
 
-- **网关与路由管理**：统一管理 Codex、Claude、Gemini、Meta Muse、xAI、Vertex AI、DeepSeek 与 OpenAI 兼容渠道、客户端密钥、OAuth 凭据与额度窗口预热、可视化路由泳道、模型操练场，以及默认连接 [OMC Community 插件源](https://github.com/omc-community/omc-plugins) 的插件生态。
+- **网关与路由管理**：统一管理 Codex、Claude、Gemini、Meta Muse、xAI、Vertex AI、DeepSeek 与 OpenAI 兼容端点的 API 接入，以及客户端密钥、OAuth 凭据与额度窗口预热、可视化路由泳道、模型操练场，以及默认连接 [OMC-Community 插件源](https://github.com/omc-community/omc-plugins) 的插件生态。
 - **全链路观测与计费**：SSE 实时请求记录与路由流向图、永久聚合统计、多维度洞察分析、OpenRouter 价格自动匹配（含长上下文/分时段/渠道倍率）、11 种展示货币换算与不可篡改审计日志。
 - **配置边界与安全**：结构化表单 / Monaco YAML 双模式配置编辑与改前加密备份、AES-GCM 静态加密、多套主题色板与字体库、内置 Agent 与 MCP 安全审批链路。
 

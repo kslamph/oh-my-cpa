@@ -44,6 +44,7 @@ func legacyCostNanos(p ModelPrice, input, output, cacheRead, cacheWrite int64) (
 }
 
 func TestCostNanosExactRoundingAndOverflow(t *testing.T) {
+	t.Parallel()
 	p := ModelPrice{Model: "m", PromptPricePer1M: 0.0005, PriceMultiplier: 1}
 	n, err := p.CostNanos(1, 0, 0, 0)
 	if err != nil || n != 1 {
@@ -91,6 +92,7 @@ func FuzzQuoteLegacyParity(f *testing.F) {
 // Both multipliers are exact fractions applied before one rounding: rounding
 // after each would be one nano off here.
 func TestQuoteRoundsOnceAcrossMultipliers(t *testing.T) {
+	t.Parallel()
 	price := ModelPrice{Model: "m", PromptPricePer1M: 0.001, PriceMultiplier: 1.5}
 	// One token at $0.001/1M is exactly 1 nano. Rounding after each multiplier
 	// gives 1.5 → 2, then 2 × 0.3 = 0.6 → 1; one rounding of 1 × 1.5 × 0.3 = 0.45
@@ -122,6 +124,7 @@ func longContextPrice() ModelPrice {
 }
 
 func TestQuoteLongContextBoundary(t *testing.T) {
+	t.Parallel()
 	price := longContextPrice()
 	below, err := Quote(price, 1, Tokens{Input: 199_999, Output: 1_000_000}, 0, "")
 	if err != nil || below.TierIndex != nil || below.TotalNanos != (199_999*3+15_000_000)*1000 {
@@ -159,6 +162,7 @@ func at(hour, minute int) int64 {
 }
 
 func TestQuoteWrappingWindow(t *testing.T) {
+	t.Parallel()
 	price := ModelPrice{Model: "m", PromptPricePer1M: 1, PriceMultiplier: 1,
 		Tiers: []PriceTier{{UTCStart: ptr(1600), UTCEnd: ptr(0), PromptPricePer1M: ptr(0.5)}}}
 	cases := []struct {
@@ -190,6 +194,7 @@ func TestQuoteWrappingWindow(t *testing.T) {
 // Among tiers that all apply, the highest threshold wins, then a windowed tier
 // over an unwindowed one.
 func TestSelectTierPicksExactlyOne(t *testing.T) {
+	t.Parallel()
 	tiers := []PriceTier{
 		{MinPromptTokens: 100},
 		{UTCStart: ptr(0), UTCEnd: ptr(2359)},
@@ -207,6 +212,7 @@ func TestSelectTierPicksExactlyOne(t *testing.T) {
 
 // A version written under the retired models.dev source stays priceable.
 func TestQuoteAcceptsLegacyModelsDevVersion(t *testing.T) {
+	t.Parallel()
 	legacy := ModelPrice{Model: "m", PromptPricePer1M: 1, PriceMultiplier: 1, Source: SourceModelsDev}
 	if _, err := Quote(legacy, 1, Tokens{Input: 10}, 0, ""); err != nil {
 		t.Fatalf("legacy version refused: %v", err)
@@ -217,6 +223,7 @@ func TestQuoteAcceptsLegacyModelsDevVersion(t *testing.T) {
 }
 
 func TestTiersJSONCanonical(t *testing.T) {
+	t.Parallel()
 	first := []PriceTier{
 		{UTCStart: ptr(1600), UTCEnd: ptr(0), PromptPricePer1M: ptr(0.0825)},
 		{MinPromptTokens: 200_000, PromptPricePer1M: ptr(6.0)},
@@ -245,6 +252,7 @@ func TestTiersJSONCanonical(t *testing.T) {
 }
 
 func TestModelPriceValidation(t *testing.T) {
+	t.Parallel()
 	valid := func() ModelPrice { return ModelPrice{Model: "gpt-x", PriceMultiplier: 1, Source: SourceManual} }
 	row := valid()
 	if err := row.ValidateWrite(); err != nil {
@@ -276,6 +284,7 @@ func utcMS(year int, month time.Month, day, hour, minute int) int64 {
 // 16:30–00:30 UTC, and reading the same digits as UTC would discount the wrong
 // half of the day.
 func TestQuoteWindowIsReadInTheTiersOwnZone(t *testing.T) {
+	t.Parallel()
 	offPeak := PriceTier{UTCStart: ptr(30), UTCEnd: ptr(830), TimeZone: "Asia/Shanghai", PromptPricePer1M: ptr(1.0)}
 	price := ModelPrice{Model: "m", PromptPricePer1M: 2, PriceMultiplier: 1, Tiers: []PriceTier{offPeak}}
 	for _, test := range []struct {
@@ -304,6 +313,7 @@ func TestQuoteWindowIsReadInTheTiersOwnZone(t *testing.T) {
 // A named zone follows the vendor's wall clock across daylight saving, which a
 // window converted to UTC once cannot.
 func TestQuoteZonedWindowFollowsDaylightSaving(t *testing.T) {
+	t.Parallel()
 	price := ModelPrice{Model: "m", PromptPricePer1M: 2, PriceMultiplier: 1, Tiers: []PriceTier{
 		{UTCStart: ptr(900), UTCEnd: ptr(1700), TimeZone: "America/New_York", PromptPricePer1M: ptr(4.0)},
 	}}
@@ -324,6 +334,7 @@ func TestQuoteZonedWindowFollowsDaylightSaving(t *testing.T) {
 }
 
 func TestTierTimeZoneValidationAndEncoding(t *testing.T) {
+	t.Parallel()
 	window := func(zone string) []PriceTier {
 		return []PriceTier{{UTCStart: ptr(30), UTCEnd: ptr(830), TimeZone: zone}}
 	}
@@ -369,6 +380,7 @@ func shanghaiMS(year int, month time.Month, day, hour, minute int) int64 {
 // base rate; all weekend hours (including State Council makeup workdays) and
 // public holidays in full stay at 1x.
 func TestQuoteWeekdayAndChinaHolidaySchedule(t *testing.T) {
+	t.Parallel()
 	price := ModelPrice{
 		Model:            "deepseek-flash",
 		PromptPricePer1M: 0.15,
@@ -460,6 +472,7 @@ func TestQuoteWeekdayAndChinaHolidaySchedule(t *testing.T) {
 }
 
 func TestQuoteCustomExcludeDatesAndCrossMidnight(t *testing.T) {
+	t.Parallel()
 	// Cross-midnight window 22:00-02:00 in Asia/Shanghai, Mon-Fri, excluding 2026-11-11 and 2026-11-16..2026-11-18.
 	// Weekday and excluded-date checks read the instant's own civil date in Asia/Shanghai so
 	// weekends and excluded dates stay excluded in full (00:00-24:00).
@@ -503,10 +516,65 @@ func TestQuoteCustomExcludeDatesAndCrossMidnight(t *testing.T) {
 }
 
 func TestTierWeekdayAndExcludeDateValidationAndCanonicalEncoding(t *testing.T) {
+	t.Parallel()
 	// All 7 weekdays normalize to omitted so default all-day windows keep byte-identical tiers_json.
 	allDays, err := EncodeTiers([]PriceTier{{UTCStart: ptr(900), UTCEnd: ptr(1200), Weekdays: []int{7, 6, 5, 4, 3, 2, 1}}})
 	if err != nil || allDays != `[{"utc_start":900,"utc_end":1200}]` {
 		t.Fatalf("all-7 weekdays encoding = %s (%v), want omitted weekdays", allDays, err)
+	}
+
+	weekend := []PriceTier{{Weekdays: []int{7, 6}, TimeZone: "Asia/Shanghai", PromptPricePer1M: ptr(0.15)}}
+	if err := ValidateTiers(weekend); err != nil {
+		t.Fatalf("weekday-only schedule: %v", err)
+	}
+	encodedWeekend, err := EncodeTiers(weekend)
+	if err != nil || encodedWeekend != `[{"time_zone":"Asia/Shanghai","weekdays":[6,7],"prompt_price_per_1m":0.15}]` {
+		t.Fatalf("weekday-only encoding = %s (%v)", encodedWeekend, err)
+	}
+	decodedWeekend, err := DecodeTiers(encodedWeekend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On the billing clock it is already Saturday at 16:00 UTC on Friday.
+	saturday := time.Date(2026, 11, 20, 16, 0, 0, 0, time.UTC).UnixMilli()
+	if _, ok := SelectTier(decodedWeekend, 1, saturday, ""); !ok {
+		t.Error("stored weekend tier did not apply at the start of the billing Saturday")
+	}
+	if _, ok := SelectTier(decodedWeekend, 1, saturday-1, ""); ok {
+		t.Error("stored weekend tier applied on the billing Friday")
+	}
+
+	everyDay := []PriceTier{{Weekdays: []int{7, 6, 5, 4, 3, 2, 1}}}
+	if got, err := EncodeTiers(everyDay); err != nil || got != `[{"weekdays":[1,2,3,4,5,6,7]}]` {
+		t.Fatalf("all-7 weekdays without a window = %s (%v), want explicit weekday schedule", got, err)
+	}
+
+	// A weekday rule is more specific than an equal-threshold fallback, but
+	// the existing preference for a time window still holds.
+	threshold := PriceTier{MinPromptTokens: 200_000}
+	scheduled := PriceTier{MinPromptTokens: 200_000, Weekdays: []int{6, 7}}
+	window := PriceTier{MinPromptTokens: 200_000, UTCStart: ptr(0), UTCEnd: ptr(100)}
+	utcSaturday := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC).UnixMilli()
+	if got, ok := SelectTier([]PriceTier{threshold, scheduled}, 200_000, utcSaturday, ""); !ok || got != 1 {
+		t.Errorf("weekday rule should beat an unscheduled threshold, got %d (%v)", got, ok)
+	}
+	if got, ok := SelectTier([]PriceTier{scheduled, window}, 200_000, utcSaturday, ""); !ok || got != 1 {
+		t.Errorf("window should beat a weekday-only rule, got %d (%v)", got, ok)
+	}
+	offDays := []PriceTier{{Weekdays: []int{1}, HolidayCalendar: HolidayCalendarCN}}
+	if err := ValidateTiers(offDays); err != nil {
+		t.Fatalf("weekday-only schedule with holiday exclusions: %v", err)
+	}
+	for _, tc := range []struct {
+		at   time.Time
+		want bool
+	}{
+		{time.Date(2026, 4, 6, 10, 0, 0, 0, time.UTC), false}, // Qingming
+		{time.Date(2026, 4, 13, 10, 0, 0, 0, time.UTC), true},
+	} {
+		if _, ok := SelectTier(offDays, 1, tc.at.UnixMilli(), ""); ok != tc.want {
+			t.Errorf("weekday schedule with cn calendar at %v = %v, want %v", tc.at, ok, tc.want)
+		}
 	}
 
 	// Unsorted/duplicate weekdays, mixed-case calendar, and overlapping/adjacent dates canonicalize deterministically.
@@ -581,16 +649,17 @@ func TestTierWeekdayAndExcludeDateValidationAndCanonicalEncoding(t *testing.T) {
 		"weekday below 1":                   {{UTCStart: ptr(900), UTCEnd: ptr(1200), Weekdays: []int{0}}},
 		"weekday above 7":                   {{UTCStart: ptr(900), UTCEnd: ptr(1200), Weekdays: []int{8}}},
 		"more than 7 weekdays":              {{UTCStart: ptr(900), UTCEnd: ptr(1200), Weekdays: []int{1, 1, 2, 3, 4, 5, 6, 7}}},
-		"weekdays without window":           {{MinPromptTokens: 200_000, Weekdays: []int{1, 2, 3, 4, 5}}},
-		"holiday_calendar without window":   {{MinPromptTokens: 200_000, HolidayCalendar: HolidayCalendarCN}},
-		"exclude_dates without window":      {{MinPromptTokens: 200_000, ExcludeDates: []string{"2026-01-01"}}},
+		"empty weekdays without window":     {{MinPromptTokens: 200_000, Weekdays: []int{}}},
+		"invalid weekdays without window":   {{Weekdays: []int{8}}},
+		"weekday with half a window":        {{Weekdays: []int{6, 7}, UTCStart: ptr(0)}},
+		"holiday_calendar without schedule": {{MinPromptTokens: 200_000, HolidayCalendar: HolidayCalendarCN}},
+		"exclude_dates without schedule":    {{MinPromptTokens: 200_000, ExcludeDates: []string{"2026-01-01"}}},
 		"unknown holiday_calendar":          {{UTCStart: ptr(900), UTCEnd: ptr(1200), HolidayCalendar: "us"}},
 		"nonexistent calendar date":         {{UTCStart: ptr(900), UTCEnd: ptr(1200), ExcludeDates: []string{"2026-02-30"}}},
 		"reversed date range":               {{UTCStart: ptr(900), UTCEnd: ptr(1200), ExcludeDates: []string{"2026-10-07..2026-10-01"}}},
 		"unpadded date":                     {{UTCStart: ptr(900), UTCEnd: ptr(1200), ExcludeDates: []string{"2026-1-1"}}},
 		"triple-dot range":                  {{UTCStart: ptr(900), UTCEnd: ptr(1200), ExcludeDates: []string{"2026-01-01..2026-01-02..2026-01-03"}}},
 		"too many exclude_dates":            {{UTCStart: ptr(900), UTCEnd: ptr(1200), ExcludeDates: tooManyDates}},
-		"weekdays alone is not a condition": {{Weekdays: []int{1, 2, 3, 4, 5}, PromptPricePer1M: ptr(2.0)}},
 	} {
 		if err := ValidateTiers(tiers); err == nil {
 			t.Errorf("%s: expected validation error", name)

@@ -1,0 +1,1032 @@
+/* SystemPage.module.css - System Information Page Styles */
+
+.system-page {
+  padding-bottom: 32px;
+}
+
+/* The versions card is the page's subject and takes a row of its own: a product row is identity,
+   comparison, status and actions at once, and a half-width cell made every one of them wrap. The
+   three operational cards below it are peers, so they share one row and wrap to fewer columns
+   before their own readings would be squeezed. */
+.system-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* The reading cards are one row: both start and end on the same edges, and each fills what it
+   reports rather than enclosing empty space below it. */
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+
+.system-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.system-card :global([data-slot="panel-body"]) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The two products are peers inside one card rather than boxes of their own: a card of cards
+   spent a border and 32px of padding per product on framing the card already provides. Where the
+   card is wide they stand side by side, each half carrying its name, versions and actions, so the
+   card's width holds the second product instead of a gap between one product's readings and its
+   actions; a narrower card stacks them. */
+.product-list {
+  container: product-list / inline-size;
+}
+
+.product-columns {
+  display: flex;
+  flex-direction: column;
+}
+
+.product-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 4px 0 24px;
+}
+
+.product-block + .product-block {
+  padding-top: 24px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.product-block:last-child {
+  padding-bottom: 0;
+}
+
+@container product-list (min-width: 1040px) {
+  .product-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .product-block {
+    padding: 4px 0;
+  }
+
+  .product-block:first-child {
+    padding-inline-end: 40px;
+  }
+
+  .product-block + .product-block {
+    padding-top: 4px;
+    padding-inline-start: 40px;
+    border-top: 0;
+    border-inline-start: 1px solid var(--border-soft);
+  }
+}
+
+/* A product's head: its name and repository, with the ways to read about a release (its change
+   log) or set it aside on the trailing edge of the same line. */
+.product-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+
+.product-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.product-title {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--text-title);
+  font-weight: 600;
+  line-height: var(--leading-normal);
+}
+
+.repo-link {
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+  transition: color var(--motion-fast) var(--ease-standard);
+}
+
+.repo-link:hover {
+  color: var(--accent);
+}
+
+/* The version is the card's figure, on the console's stat size (`StatTiles`), so the question the
+   page exists for - is anything out of date - reads first without shouting over the cards below.
+   A newer release is the move from the running build to it, and the update that makes the move
+   stands at the end of the same line. */
+.version-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  min-width: 0;
+}
+
+.version-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.version-figure {
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-figure);
+  font-weight: 500;
+  line-height: var(--leading-tight);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.version-arrow {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-title);
+}
+
+.version-target {
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+
+/* The verdict and the facts that qualify it, read as one line under the figure. */
+.version-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  min-width: 0;
+}
+
+.version-detail {
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.version-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  margin-inline-start: auto;
+  max-width: 100%;
+}
+
+.version-action {
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-height: 32px;
+  height: auto;
+  padding: 4px 6px;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  line-height: var(--leading-normal);
+  white-space: normal;
+}
+
+/* The one filled control in the row. It takes the row's hit height rather than the small
+   button's, and wraps like its neighbours when a long catalog meets a narrow screen. */
+.update-action {
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-height: 32px;
+  height: auto;
+  font-size: var(--text-caption);
+  line-height: var(--leading-normal);
+  white-space: normal;
+}
+
+.version-action-pressed,
+.version-action-pressed:hover {
+  color: var(--fg);
+}
+
+.update-confirm {
+  max-width: 280px;
+}
+
+/* A replacement in flight, under the versions it is moving between. */
+.update-progress {
+  max-width: 360px;
+}
+
+/* Why a product is not updated from the page. A quiet mark beside a sentence: a pinned image or
+   a container that runs elsewhere is an operator's decision, not a fault. */
+.update-blocked {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.update-blocked-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  margin-top: 3px;
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+/* The setup step is part of the versions card, not a card of its own: it explains why the
+   versions above carry no update action. */
+.updater-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.updater-command {
+  border: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+}
+
+.updater-command code {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.changelog-count {
+  color: var(--meta);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A phone gives the update its own full line where the thumb reaches. */
+@media (max-width: 640px) {
+  .update-action {
+    width: 100%;
+  }
+
+  .update-progress {
+    max-width: none;
+  }
+}
+
+.changelog-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.changelog-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.changelog-range {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.changelog-versions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-title);
+  font-weight: 500;
+}
+
+.changelog-versions svg {
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+.changelog-count-label {
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+}
+
+/* The releases hang from one rail, newest first. Each node sits on the rail beside its tag, and
+   the rail stops at the last node instead of running past the log. */
+.release-timeline {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.release-entry {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 0 28px 28px;
+}
+
+.release-entry::before {
+  content: '';
+  position: absolute;
+  inset-block: 14px 0;
+  inset-inline-start: 5px;
+  width: 1px;
+  background: var(--border);
+}
+
+.release-entry:last-child {
+  padding-bottom: 0;
+}
+
+.release-entry:last-child::before {
+  display: none;
+}
+
+.release-node {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-start: 0;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  background: var(--surface);
+}
+
+.release-node-in-range {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.release-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.release-tag-group {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.release-tag {
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-body);
+  font-weight: 400;
+}
+
+.release-name {
+  color: var(--fg-2);
+  font-size: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.release-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-caption);
+  color: var(--meta);
+}
+
+.release-meta a {
+  color: var(--meta);
+}
+
+.release-meta a:hover {
+  color: var(--accent);
+}
+
+.markdown-body {
+  font-size: var(--text-body);
+  line-height: var(--leading-relaxed);
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
+.markdown-body p {
+  margin: 0 0 8px 0;
+}
+
+.markdown-body p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  margin: 0 0 8px 0;
+  padding-left: 20px;
+}
+
+.markdown-body li {
+  margin-bottom: 4px;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-weight: 600;
+  margin: 12px 0 6px 0;
+}
+
+.markdown-body h1:first-child,
+.markdown-body h2:first-child,
+.markdown-body h3:first-child,
+.markdown-body h4:first-child {
+  margin-top: 0;
+}
+
+.markdown-body code {
+  border: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  padding: 2px 5px;
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+}
+
+.markdown-body pre {
+  border: 0;
+  margin: 8px 0;
+  padding: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-lg);
+  overflow-x: auto;
+}
+
+.markdown-body pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.markdown-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 8px 0;
+  border-collapse: collapse;
+  font-size: var(--text-caption);
+}
+
+.markdown-body th,
+.markdown-body td {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  text-align: start;
+}
+
+.markdown-body th {
+  color: var(--fg-2);
+  font-weight: 600;
+  background: color-mix(in oklab, var(--fg) 4%, transparent);
+}
+
+.markdown-body blockquote {
+  margin: 8px 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--border);
+  color: var(--fg-2);
+}
+
+.markdown-body hr {
+  margin: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.markdown-body a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.markdown-body a:hover {
+  text-decoration: underline;
+}
+
+.image-link {
+  color: var(--accent);
+  font-size: var(--text-caption);
+  display: inline-block;
+}
+
+/* Long localized titles wrap without competing with card content. */
+.detail-card :global(.panel-title) {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+.detail-card :global(.panel-title-main) {
+  flex: 1;
+  align-items: flex-start;
+}
+
+.detail-card :global(.panel-title-icon) {
+  flex: 0 0 auto;
+}
+
+.detail-card :global(.panel-title-text) {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.storage-footprint {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 16px;
+}
+
+.storage-headline {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.storage-total {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.storage-total-label {
+  font-size: var(--text-caption);
+  color: var(--fg-2);
+}
+
+.storage-total-num {
+  color: var(--fg);
+  font-size: var(--text-figure);
+  font-weight: 500;
+  line-height: var(--leading-tight);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The schema version is a support reference, not a reading; it sits in the meta ink. */
+.storage-schema {
+  color: var(--meta);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+}
+
+/* One track, split by size. A segment never shrinks below a sliver, so a small but present
+   write-ahead log stays visible beside a large main file. */
+.storage-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--border);
+}
+
+.storage-bar-segment {
+  flex-basis: 0;
+  min-width: 3px;
+}
+
+.storage-bar-segment.part-main,
+.storage-swatch.part-main { background: var(--fg-2); }
+
+.storage-bar-segment.part-wal,
+.storage-swatch.part-wal { background: var(--accent); }
+
+.storage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  margin: 0;
+}
+
+.storage-legend-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--text-caption);
+}
+
+.storage-legend-item dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-2);
+}
+
+.storage-legend-item dd {
+  margin: 0;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-swatch {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: var(--radius-xs);
+}
+
+.maintenance-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* Each action is a column: what it is and its button on one line, what it does under it. The
+   columns are divided by a rule rather than boxed, as the product rows are. */
+.maintenance-action {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-inline: 24px;
+  border-inline-start: 1px solid var(--border-soft);
+}
+
+.maintenance-action:first-child {
+  padding-inline-start: 0;
+  border-inline-start: 0;
+}
+
+.maintenance-action:last-child {
+  padding-inline-end: 0;
+}
+
+.maintenance-action-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.maintenance-action-title {
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.maintenance-action-desc {
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.maintenance-action-head > :global([data-slot='button']) {
+  flex: 0 0 auto;
+}
+
+/* A job's result is a reading of the card, set under the actions behind a hairline: a verdict line
+   whose glyph carries the tone, the reason a partial or failed job gives, and the measurements as
+   label/value pairs. No callout box: the card already frames it. */
+.maintenance-outcome {
+  --outcome-tone: var(--success);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+.maintenance-outcome[data-tone='warn'] { --outcome-tone: var(--warn); }
+.maintenance-outcome[data-tone='danger'] { --outcome-tone: var(--danger); }
+.maintenance-outcome[data-tone='running'] { --outcome-tone: var(--muted); }
+
+.maintenance-outcome-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.maintenance-outcome-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--outcome-tone);
+  font-size: var(--text-body);
+}
+
+.maintenance-outcome-title {
+  min-width: 0;
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* The close control sits on the trailing edge of the verdict line, so dismissing the result reads
+   as belonging to the result rather than to the card. */
+.maintenance-outcome-close {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--meta);
+}
+
+.maintenance-outcome-reason {
+  margin: 0;
+  padding-left: 22px;
+  color: var(--outcome-tone);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.maintenance-outcome-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 32px;
+  margin: 0;
+  padding-left: 22px;
+}
+.maintenance-outcome-facts > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.maintenance-outcome-facts dt { color: var(--muted); font-size: var(--text-caption); }
+.maintenance-outcome-facts dd {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.vacuum-modal-content {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.vacuum-space-table {
+  border: 0;
+  background: var(--surface);
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--text-body);
+}
+
+.vacuum-space-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.vacuum-space-row span:last-child {
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+/* A card head that carries its own action: the title stays on the left and the control
+   sits on the trailing edge, so the action reads as belonging to the card rather than to
+   the page. */
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  /* The action sits on the title's line and takes the right edge there. It drops below only when
+     the two together no longer fit, which is a property of the language and the screen rather
+     than of a breakpoint: on a phone this head holds both, so stacking them spent a row of the
+     card head on one link. */
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+@media (max-width: 900px) {
+  .detail-grid,
+  .maintenance-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Stacked, the actions are divided by a rule between rows instead of between columns. */
+  .maintenance-action,
+  .maintenance-action:first-child,
+  .maintenance-action:last-child {
+    padding: 16px 0;
+    border-inline-start: 0;
+    border-top: 1px solid var(--border-soft);
+  }
+
+  .maintenance-action:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .maintenance-action:last-child {
+    padding-bottom: 0;
+  }
+}
+
+/* The action keeps the title's line wherever both fit; the rows above decide that per card and
+   per language, so only the product header is forced to stack here. */
+@media (max-width: 640px) {
+  /* Once its text is hidden, the action is a square tool of the control height. Its hidden label
+     keeps it out of the shared icon-only touch rule, so it widens its own hit area. */
+  .check-updates-action {
+    position: relative;
+    min-width: 32px;
+    padding-inline: 0;
+  }
+  @media (pointer: coarse) {
+    .check-updates-action::before {
+      content: '';
+      position: absolute;
+      inset: -6px -4px;
+    }
+  }
+
+  /* A title must stay readable in every registered language while the action stays on its line.
+     The two cannot both keep their text on a phone, so the action gives up its label: the glyph,
+     the tooltip and the accessible name still say what pressing it does. */
+  .card-head-action-label {
+    display: none;
+  }
+
+  .product-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .version-actions {
+    margin-inline-start: -6px;
+    justify-content: flex-start;
+  }
+}
+
+/* Card titles wrap instead of overflowing their head.
+   Malay compounds a noun phrase into one long word - "Penyelenggaraan" - so a title that fits
+   one locale overflows a 390px phone in another. Allowing the wrap is what makes the same
+   layout work in every registered language rather than in the language it was designed in. */
+.system-page :global([data-slot="panel-head-title"]) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.system-page :global([data-slot="panel-head"]) {
+  align-items: flex-start;
+}
+
+/* A hover colour change is the one motion this page carries, and a reader who has asked the
+   platform to reduce motion should not have to receive it. The transition is removed rather
+   than shortened: the colour still changes on hover, it simply stops animating, which is what
+   the preference asks for. */
+:global(:root[data-reduced-motion='true']) {
+  .repo-link {
+    transition: none;
+  }
+}
+
+/* ── shared readings ─────────────────────────────────────────────────────── */
+
+.check-alert {
+  font-size: var(--text-caption);
+}
+
+.release-notes-missing {
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+/* Each component has one verdict and one short operational summary. */
+.component-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.component-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.component-row:first-child {
+  padding-top: 0;
+}
+
+.component-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.component-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.component-name {
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.component-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+}
+
+.component-facts :global(.fact-list-row) {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.component-facts :global(dt) {
+  color: var(--fg-2);
+  font-size: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.component-facts :global(dd) {
+  max-width: 100%;
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-body);
+  font-weight: 400;
+  text-align: start;
+}
+
+
+
+
+
+.vacuum-desc {
+  margin: 0 !important;
+}
+
+/* Retention follows the footprint it governs: the share of the horizon the records fill, and the
+   date the oldest of them was stored. */
+
+
+
+
+
+

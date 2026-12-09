@@ -1,0 +1,538 @@
+/* Insights: one quiet column of panels on the canvas. Hue appears only where it names a category the
+   trend also draws; every other mark is ink. */
+
+.page {
+  max-width: 1440px;
+  /* useScrollAnchor keeps a pressed row in place; the browser's anchoring would correct it twice. */
+  overflow-anchor: none;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.page [data-trend='up'] { color: var(--trend-up); }
+.page [data-trend='down'] { color: var(--trend-down); }
+
+.window-span { font-variant-numeric: tabular-nums; }
+.panel-meta { color: var(--muted); font-size: var(--text-caption); font-weight: 400; }
+
+.scale-legend { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 10px; color: var(--muted); font-size: var(--text-caption); }
+.scale-legend > i { width: 12px; height: 12px; min-height: 0; }
+.is-muted { color: var(--muted); }
+/* A value: its mark, its name, and an optional quiet second line. */
+.value { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; }
+.value-mark { display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; }
+.value-mark:empty { display: none; }
+.value-mark-glyph { color: var(--muted); font-size: var(--text-caption); }
+.value-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.value-detail { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-caption); }
+
+/* ── Filter bar ─────────────────────────────────────────────────────────── */
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 28px; }
+/* While the page is narrowed the bar holds to the top of the scroll, so a filter chosen far down the
+   page is still named on screen. */
+.filter-bar[data-active] {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  margin: -8px 0;
+  padding: 8px 0 7px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border-soft);
+}
+.filter-chip {
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-size: var(--text-caption);
+  animation: insights-chip-in var(--motion-base) var(--ease-standard);
+}
+@keyframes insights-chip-in {
+  from { opacity: 0; transform: translateY(-4px) scale(.96); }
+}
+.filter-chip-dim { color: var(--muted); white-space: nowrap; }
+.filter-chip-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.filter-chip-remove,
+.filter-chip-action {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.filter-chip-remove:hover,
+.filter-chip-action:hover { background: var(--hover); color: var(--fg); }
+.filter-add { color: var(--fg-2); }
+.filter-clear,
+.filter-requests { padding-inline: 4px; }
+
+.filter-menu { display: flex; flex-direction: column; min-width: 180px; padding: 2px 0; }
+.filter-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+}
+.filter-menu-item:hover { background: var(--hover); }
+.filter-menu-count { color: var(--muted); font-size: var(--text-caption); }
+.filter-values { display: flex; flex-direction: column; gap: 8px; width: min(320px, calc(100vw - 48px)); }
+.filter-values-head { display: flex; align-items: center; gap: 4px; color: var(--fg-2); font-size: var(--text-caption); }
+.filter-values-list { display: flex; flex-direction: column; max-height: 300px; overflow-y: auto; }
+.filter-values-empty { padding: 12px 4px; color: var(--muted); font-size: var(--text-caption); }
+.filter-value {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  border-radius: var(--radius-md);
+  font-size: var(--text-caption);
+  cursor: pointer;
+}
+.filter-value:hover { background: var(--hover); }
+.filter-value-name { min-width: 0; }
+.filter-value-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* ── Metric tiles: the shared StatTiles strip; this is only its change line ── */
+.tile-change { display: inline-flex; align-items: center; gap: 4px; }
+.tile-change-none { color: var(--meta); }
+.tile-change-was { margin-left: 6px; color: var(--meta); }
+.change-text { color: var(--muted); }
+
+/* ── Token anatomy: five parts of the selection's tokens on one bar ──────── */
+.anatomy { container: anatomy / inline-size; display: flex; flex-direction: column; gap: 18px; }
+.anatomy-rates { color: var(--muted); font-size: var(--text-caption); font-weight: 400; }
+.anatomy-rates b { color: var(--fg); font-weight: 400; font-variant-numeric: tabular-nums; }
+.anatomy-bar { display: flex; gap: 2px; height: 12px; border-radius: var(--radius-sm); background: var(--series-track); overflow: hidden; }
+.anatomy-bar > span {
+  min-width: 3px;
+  flex-basis: 0;
+  transition: flex-grow var(--motion-base) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard);
+}
+.anatomy-parts {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.anatomy-parts > li {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.anatomy-parts i, .anatomy-part-name, .anatomy-part-value {
+  transition: opacity var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+/* Pointing at a part steps the others back: their marks fade, and their text quiets to a colour
+   that still reads. */
+.anatomy-bar > [data-dimmed], .anatomy-parts > [data-dimmed] i { opacity: .4; }
+.anatomy-parts > [data-dimmed] :is(.anatomy-part-name, .anatomy-part-value) { color: var(--muted); }
+.anatomy-part-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.anatomy-part-name > i { flex: none; width: 8px; height: 8px; border-radius: var(--radius-xs); }
+/* A full reading wider than its column puts its share on the next line rather than over a neighbour. */
+.anatomy-part-reading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding-left: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.anatomy-part-value { color: var(--fg); font-size: var(--text-title); font-weight: 500; line-height: var(--leading-tight); letter-spacing: var(--tracking-tight); }
+.anatomy-part-share { color: var(--muted); font-size: var(--text-caption); }
+/* Too narrow for five columns (a drawer, a phone), each part is a row: its name, then its reading. */
+@container anatomy (max-width: 600px) {
+  .anatomy { gap: 12px; }
+  .anatomy-parts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .anatomy-parts > li { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+  .anatomy-part-reading { padding-left: 0; }
+  .anatomy-part-value { font-size: var(--text-body); font-weight: 400; }
+  .anatomy-part-share { min-width: 44px; text-align: right; }
+}
+
+/* A rate on its two-token ramp; the component supplies the stops and the weight. */
+.rate-text {
+  color: color-mix(in oklch, var(--rate-from) var(--rate-from-share), var(--rate-to));
+  font-variant-numeric: tabular-nums;
+}
+.sort-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sort-head:hover { color: var(--fg); }
+
+/* ── Trend ──────────────────────────────────────────────────────────────── */
+.trend-panel :global([data-slot="panel-body"]) { display: flex; flex-direction: column; gap: 8px; }
+.grouping-select { min-width: 120px; }
+.bucket-control { min-width: 128px; }
+
+/* The rankings' fixed places: models and clients share the first row in halves; keys, providers and
+   credentials the next in thirds. A narrower page gives the keys a row of their own over providers
+   and credentials, and a phone stacks them; the data never moves a panel. */
+.rankings {
+  container: rankings / inline-size;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 16px;
+}
+.rankings > * { grid-column: span 2; min-width: 0; container: ranking / inline-size; }
+.rankings > :nth-child(-n + 2) { grid-column: span 3; }
+@container rankings (max-width: 1180px) {
+  .rankings > :nth-child(n + 4) { grid-column: span 3; }
+  .rankings > :nth-child(3) { grid-column: 1 / -1; }
+}
+@container rankings (max-width: 720px) {
+  .rankings > :nth-child(n) { grid-column: 1 / -1; }
+}
+.ranking-placeholder { height: 108px; }
+.ranking-open-spacer { flex: none; width: 28px; }
+
+/* ── Ranking: the dashboard model list's row, with a share meter ─────────── */
+/* Rows sit apart on spacing alone and run to the panel's padding edge, so a washed or chosen row
+   reads as one rounded shape with its text still on the panel's line. */
+.ranking-list { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; padding: 0; list-style: none; }
+.ranking-list > li { position: relative; display: flex; align-items: stretch; border-radius: var(--radius-md); }
+.ranking-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(56px, auto) 104px 60px;
+  align-items: center;
+  column-gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.ranking-list-plain .ranking-row { grid-template-columns: minmax(0, 1fr) minmax(56px, auto) 104px; }
+.ranking-row-interactive { cursor: pointer; transition: background-color var(--motion-fast) var(--ease-standard); }
+.ranking-row-interactive:hover { background: var(--hover-inset); }
+/* A chosen row is picked up and lit like the dashboard's model list, the whole row with its detail
+   control; its unchosen neighbours step back. */
+.ranking-list > li[data-selected] { box-shadow: var(--shadow-selected); background: var(--select-surface); }
+.ranking-list > li[data-selected] .ranking-row-interactive:hover { background: transparent; }
+.ranking-list > li { transition: var(--select-transition), opacity var(--motion-base) var(--ease-standard); }
+.ranking-list > li[data-dimmed='true'] { opacity: .5; }
+/* Unfolded, a ranking scrolls inside its panel: a hundred credentials must not lengthen the page. */
+.ranking-list-expanded { max-height: 432px; overflow-y: auto; overscroll-behavior: contain; }
+.ranking-search { width: 100%; margin-bottom: 8px; }
+.ranking-clear { height: auto; padding: 0; font-size: var(--text-caption); }
+.ranking-value { color: var(--fg); text-align: right; white-space: nowrap; }
+.ranking-share { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; color: var(--fg-2); font-size: var(--text-caption); white-space: nowrap; }
+.ranking-change { color: var(--muted); font-size: var(--text-caption); text-align: right; white-space: nowrap; }
+.ranking-bar { flex: none; display: block; width: 48px; height: 4px; border-radius: var(--radius-xs); background: var(--border-soft); overflow: hidden; }
+.ranking-bar > span { display: block; width: 100%; height: 100%; background: var(--fg-2); transform-origin: left center; transition: transform var(--motion-fast) var(--ease-standard); }
+.ranking-open {
+  flex: none;
+  width: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  cursor: pointer;
+}
+.ranking-open:hover { background: var(--hover-inset); color: var(--fg); }
+/* A tool button keeps its own control height, so it centres on the row rather than standing at its top. */
+.ranking-open-tool { align-self: center; }
+.ranking-more { margin: 8px 0 -4px; color: var(--muted); }
+/* A narrow panel keeps the share as a figure and drops its meter, so the names keep their room. */
+@container ranking (max-width: 460px) {
+  .ranking-row { grid-template-columns: minmax(0, 1fr) minmax(56px, auto) 48px 60px; }
+  .ranking-list-plain .ranking-row { grid-template-columns: minmax(0, 1fr) minmax(56px, auto) 48px; }
+  .ranking-bar, .ranking-row .value-detail { display: none; }
+}
+
+/* ── Key table & model load profile ─────────────────────────────────────── */
+.table-panel :global([data-slot="panel-body"]) { display: flex; flex-direction: column; gap: 8px; }
+.key-table :global(td) { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.profile-ttft { color: var(--fg-2); }
+.profile-row-selected { background: var(--select-surface); }
+.profile-row-dimmed { opacity: .5; }
+.profile-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.profile-count {
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.profile-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.profile-sort-select { max-width: 164px; }
+/* Bleed to the panel's inset edge so the card's left column aligns with the panel title and a
+   chosen card carries its rounded surface cleanly. */
+.profile-list {
+  container: profile-list / inline-size;
+  margin: 0 -8px;
+}
+.profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: 0;
+  transition: var(--select-transition), opacity var(--motion-base) var(--ease-standard);
+}
+.profile-card:last-of-type { border-bottom: none; padding-bottom: 4px; }
+.profile-card-interactive { cursor: pointer; }
+.profile-card-interactive:active { background: var(--hover-inset); border-radius: var(--radius-md); }
+.profile-card[data-selected] {
+  position: relative;
+  z-index: 1;
+  border-bottom-color: transparent;
+  border-radius: var(--radius-md);
+  background: var(--select-surface);
+  box-shadow: var(--shadow-selected);
+}
+.profile-card[data-dimmed='true'] { opacity: .5; }
+.profile-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.profile-card-title {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--text-body);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.profile-card-title:focus-visible {
+  outline: none;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-focus);
+}
+.profile-card-open {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  transition: transform var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-standard);
+}
+.profile-card-interactive:hover .profile-card-open {
+  color: var(--fg);
+  transform: translateX(2px);
+}
+/* Six tracks place volume, cache hit rate & cost in two balanced pairs (2×2) and TTFT, Avg TPS
+   & Peak TPS together across the third row (3×1); ultra-narrow containers fall back to two columns. */
+.profile-card-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 0;
+}
+.profile-card-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  grid-column: span 3;
+}
+.profile-card-cell:nth-child(n + 5) {
+  grid-column: span 2;
+}
+.profile-card-cell dt {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  line-height: var(--leading-tight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-card-cell dd {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-weight: 400;
+  line-height: var(--leading-tight);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.profile-card-cell[data-sorted] dt {
+  color: var(--fg-2);
+  font-weight: 500;
+}
+.profile-card-cell[data-sorted] dd {
+  font-weight: 600;
+}
+.profile-card-cell[data-sorted] .profile-ttft {
+  color: var(--fg);
+}
+@container profile-list (max-width: 280px) {
+  .profile-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-card-cell,
+  .profile-card-cell:nth-child(n + 5) { grid-column: auto; }
+}
+.key-name {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 240px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.key-row { cursor: pointer; }
+.key-name:hover .value-name { text-decoration: underline; text-underline-offset: 3px; }
+.key-mask { padding-left: 23px; color: var(--muted); font-size: var(--text-caption); font-family: var(--font-mono); }
+.sparkline { display: block; overflow: visible; }
+.sparkline line { stroke: var(--border); stroke-width: 1; }
+.sparkline-area { fill: var(--fg-2); opacity: .12; }
+.sparkline-line { fill: none; stroke: var(--fg-2); stroke-width: 1.2; stroke-linejoin: round; }
+
+/* ── Matrix ─────────────────────────────────────────────────────────────── */
+.matrix-scroll {
+  container: matrix / inline-size;
+  overflow: auto;
+  max-height: 560px;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.matrix-scroll:focus-visible { outline: none; border-radius: var(--radius-md); box-shadow: var(--shadow-focus); }
+.matrix { border-collapse: separate; border-spacing: 2px; font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+.matrix th { position: sticky; z-index: 1; background: var(--bg); color: var(--fg-2); font-weight: 500; text-align: left; white-space: nowrap; }
+.matrix thead th { inset-block-start: 0; padding: 4px 6px 6px; vertical-align: bottom; }
+.matrix tbody th { inset-inline-start: 0; max-width: 200px; padding: 0 10px 0 0; overflow: hidden; text-overflow: ellipsis; }
+.matrix-corner { inset-inline-start: 0; z-index: 2 !important; color: var(--muted) !important; font-size: var(--text-caption); }
+.matrix-column-label { display: inline-block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.matrix td { padding: 0; }
+.matrix-cell {
+  display: block;
+  width: 100%;
+  min-width: 72px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: color-mix(in oklch, var(--heatmap-quiet) var(--heatmap-quiet-share, 0%), var(--heatmap-busy));
+  color: var(--fg);
+  font: inherit;
+  text-align: right;
+  cursor: pointer;
+}
+.matrix-cell-dense { color: var(--accent-on); }
+.matrix-cell:hover { outline: 1px solid var(--fg-2); outline-offset: -1px; }
+.matrix td[data-selected] { position: relative; z-index: 1; }
+.matrix td[data-selected] .matrix-cell { box-shadow: var(--shadow-selected); }
+.matrix td[data-dimmed] { opacity: .3; }
+.matrix-empty { min-width: 72px; height: 28px; border-radius: var(--radius-xs); background: var(--heatmap-quiet); }
+.matrix-total { padding: 0 6px !important; color: var(--fg-2); text-align: right !important; white-space: nowrap; }
+@container matrix (max-width: 520px) {
+  .matrix tbody th { max-width: 112px; padding-inline-end: 8px; }
+  .matrix-column-label { max-width: 88px; }
+  .matrix-cell, .matrix-empty { min-width: 64px; height: 34px; }
+}
+
+/* ── Rhythm ─────────────────────────────────────────────────────────────── */
+.rhythm {
+  display: grid;
+  grid-template-columns: 32px repeat(24, minmax(0, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+.rhythm-hour { color: var(--meta); font-size: var(--text-caption); line-height: 1; }
+.rhythm-day { color: var(--muted); font-size: var(--text-caption); }
+.rhythm-cell {
+  aspect-ratio: 1;
+  min-height: 8px;
+  max-height: 22px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in oklch, var(--heatmap-quiet) var(--heatmap-quiet-share, 0%), var(--heatmap-busy));
+}
+.rhythm-cell[data-empty] { background: var(--heatmap-zero-unrecorded); }
+
+.drawer-body { display: flex; flex-direction: column; gap: 16px; }
+.drawer-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+
+.footnote { display: flex; flex-wrap: wrap; gap: 16px; color: var(--meta); font-size: var(--text-caption); }
+
+/* A phone keeps two tiles per row and drops the comparison's "was" figure; the rankings stay a
+   single monochrome column. */
+@media (max-width: 640px) {
+  .page { gap: 12px; }
+  /* The span and the window control share one row: the title already sits in the top bar, and a
+     span on a line of its own pushed the control onto a second, half-empty one. */
+  .head { flex-wrap: nowrap; }
+  .head :global(.terminal-page-heading) { flex: 1 1 auto; }
+  .head :global(.terminal-subtitle) { margin-top: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+  .head :global(.terminal-page-actions) { flex: none; }
+  .tile-change-was { display: none; }
+  /* The trend's title and its two controls share one line: the controls go borderless and size to
+     their label instead of wrapping beneath the title as a second toolbar. */
+  .trend-panel :global(.panel-title) { flex-wrap: nowrap; }
+  .trend-panel :global(.panel-title-extra) { flex: none; gap: 0; }
+  .grouping-select, .bucket-control { min-width: 0; }
+  .ranking-row, .ranking-list-plain .ranking-row { grid-template-columns: minmax(0, 1fr) auto 48px; }
+  .ranking-change, .ranking-bar, .ranking-row .value-detail { display: none; }
+  .matrix-scroll { max-height: min(440px, 65dvh); margin: 0 -4px; padding: 0 4px; }
+  .rhythm { grid-template-columns: 24px repeat(24, minmax(0, 1fr)); gap: 2px; }
+}
+:global(:root[data-reduced-motion='true']) {
+  .ranking-bar > span, .ranking-list > li, .anatomy-bar > span, .anatomy-parts i, .anatomy-part-name, .anatomy-part-value, .profile-card, .profile-card-open { transition: none; }
+  .filter-chip { border: 0; animation: none; }
+}

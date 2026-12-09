@@ -105,6 +105,7 @@ func groupKeys(group map[string]any) []map[string]any {
 }
 
 func TestUpdateConfigAPIKeysRemovesAnEmptiedFamily(t *testing.T) {
+	t.Parallel()
 	gateway := &groupsGateway{family: "meta"}
 	if err := newGroupsClient(t, gateway).UpdateConfigAPIKeys(context.Background(), ConfigFamilyMeta, nil); err != nil {
 		t.Fatal(err)
@@ -115,6 +116,7 @@ func TestUpdateConfigAPIKeysRemovesAnEmptiedFamily(t *testing.T) {
 }
 
 func TestUpdateOpenAICompatibilityKeepsUnmodelledSettings(t *testing.T) {
+	t.Parallel()
 	gateway := &groupsGateway{
 		family: "openai-compatibility",
 		stored: `[{"name":"relay","base-url":"https://r.test","request-retry":0,"support-prompt-cache-key":true,"connection-pool":{"enabled":true,"idle-conn-timeout":"300s"},
@@ -142,6 +144,7 @@ func TestUpdateOpenAICompatibilityKeepsUnmodelledSettings(t *testing.T) {
 }
 
 func TestEditableOpenAICompatibilityVerifiesIdentityOnCaseFoldFallback(t *testing.T) {
+	t.Parallel()
 	gateway := &groupsGateway{
 		family: "openai-compatibility",
 		stored: `[
@@ -164,6 +167,7 @@ func TestEditableOpenAICompatibilityVerifiesIdentityOnCaseFoldFallback(t *testin
 }
 
 func TestOAuthModelAliasesReadAsCPAAppliesThem(t *testing.T) {
+	t.Parallel()
 	gateway := &configGateway{answer: func(method, path string) (int, string) {
 		if method == http.MethodGet && path == "/v8/management/config/oauth/model-alias" {
 			return http.StatusOK, `{"Codex":[{"name":" gpt-5 ","alias":"fast"},{"name":"gpt-5.1","alias":"FAST"},{"name":"glm-5","alias":"GLM-5"},{"name":"same","alias":"same"}],"empty":[]}`
@@ -181,6 +185,7 @@ func TestOAuthModelAliasesReadAsCPAAppliesThem(t *testing.T) {
 }
 
 func TestPatchOAuthModelAliasesReplacesEverySpellingOfTheProvider(t *testing.T) {
+	t.Parallel()
 	gateway := &configGateway{stored: "config-version: 8\n", answer: func(method, path string) (int, string) {
 		if method == http.MethodGet && path == "/v8/management/config/oauth/model-alias" {
 			return http.StatusOK, `{"Codex":[{"name":"a","alias":"b"}],"claude":[{"name":"c","alias":"d"}]}`
@@ -201,6 +206,7 @@ func TestPatchOAuthModelAliasesReplacesEverySpellingOfTheProvider(t *testing.T) 
 }
 
 func TestPatchOAuthExcludedModelsReplacesEverySpellingOfTheProvider(t *testing.T) {
+	t.Parallel()
 	gateway := &configGateway{stored: "config-version: 8\n", answer: func(method, path string) (int, string) {
 		if method == http.MethodGet && path == "/v8/management/config/oauth/excluded-models" {
 			return http.StatusOK, `{"Codex":["gpt-5-mini"],"claude":["claude-3-haiku"]}`
@@ -221,6 +227,7 @@ func TestPatchOAuthExcludedModelsReplacesEverySpellingOfTheProvider(t *testing.T
 }
 
 func TestPatchOAuthExcludedModelsWritesNothingForAProviderWithoutRules(t *testing.T) {
+	t.Parallel()
 	gateway := &configGateway{stored: "config-version: 8\n", answer: func(method, path string) (int, string) {
 		if method == http.MethodGet && path == "/v8/management/config/oauth/excluded-models" {
 			return http.StatusOK, `{"claude":["claude-3-haiku"]}`
@@ -239,6 +246,7 @@ func TestPatchOAuthExcludedModelsWritesNothingForAProviderWithoutRules(t *testin
 }
 
 func TestOAuthExcludedModelsAreReadAsCPAAppliesThem(t *testing.T) {
+	t.Parallel()
 	got := sanitizeOAuthExcludedModels(map[string][]string{
 		"Codex": {" GPT-5 ", "gpt-5", "", "o3-*"},
 		"codex": {"ignored-second-spelling"},
@@ -251,6 +259,7 @@ func TestOAuthExcludedModelsAreReadAsCPAAppliesThem(t *testing.T) {
 }
 
 func TestOAuthChannelModelDefinitionsNormalizesCopilotPrefix(t *testing.T) {
+	t.Parallel()
 	gateway := &configGateway{answer: func(method, path string) (int, string) {
 		switch {
 		case method == http.MethodGet && path == "/v8/management/routing/model-definitions/copilot":
@@ -281,6 +290,7 @@ func TestOAuthChannelModelDefinitionsNormalizesCopilotPrefix(t *testing.T) {
 }
 
 func TestOAuthRequestScopedErrorsAreReadAsCPAAppliesThem(t *testing.T) {
+	t.Parallel()
 	var raw map[string][]RequestScopedErrorRule
 	if err := json.Unmarshal([]byte(`{
 		"Copilot": [
@@ -308,6 +318,7 @@ func TestOAuthRequestScopedErrorsAreReadAsCPAAppliesThem(t *testing.T) {
 }
 
 func TestPatchOAuthRequestScopedErrorsReplacesEverySpellingAndPreservesExtras(t *testing.T) {
+	t.Parallel()
 	var capturedBody string
 	gateway := &configGateway{stored: "config-version: 8\n", answer: func(method, path string) (int, string) {
 		if method == http.MethodGet && path == "/v8/management/config/oauth/request-scoped-errors" {
@@ -352,6 +363,7 @@ func TestPatchOAuthRequestScopedErrorsReplacesEverySpellingAndPreservesExtras(t 
 }
 
 func TestPatchOAuthRequestScopedErrorsWritesNothingForAProviderWithoutRules(t *testing.T) {
+	t.Parallel()
 	gateway := &configGateway{stored: "config-version: 8\n", answer: func(method, path string) (int, string) {
 		if method == http.MethodGet && path == "/v8/management/config/oauth/request-scoped-errors" {
 			return http.StatusOK, `{"claude":[{"status":400,"match":["prompt is too long"],"action":"stop"}]}`
@@ -370,6 +382,7 @@ func TestPatchOAuthRequestScopedErrorsWritesNothingForAProviderWithoutRules(t *t
 }
 
 func TestPluginConfigTellsAnUnconfiguredPluginFromAnUnknownOne(t *testing.T) {
+	t.Parallel()
 	gateway := &configGateway{answer: func(method, path string) (int, string) {
 		switch {
 		case strings.HasPrefix(path, "/v8/management/config/plugins/configs/"):
@@ -391,6 +404,7 @@ func TestPluginConfigTellsAnUnconfiguredPluginFromAnUnknownOne(t *testing.T) {
 }
 
 func TestUpdateConfigAPIKeysKeepsAnImplicitDefaultBaseURLImplicit(t *testing.T) {
+	t.Parallel()
 	// The file states no endpoint; the runtime reports the family default, and
 	// the edit form sends back what it showed.
 	gateway := &groupsGateway{
@@ -430,6 +444,7 @@ func TestUpdateConfigAPIKeysKeepsAnImplicitDefaultBaseURLImplicit(t *testing.T) 
 }
 
 func TestApplyConfigChangesScrubsSecretsFromARefusal(t *testing.T) {
+	t.Parallel()
 	server := newV8Server(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		switch {
@@ -461,6 +476,7 @@ func TestApplyConfigChangesScrubsSecretsFromARefusal(t *testing.T) {
 }
 
 func TestUpdateConfigAPIKeysPreservesConnectionPoolInheritance(t *testing.T) {
+	t.Parallel()
 	stored := `[{"name":"team","base-url":"https://relay.test","connection-pool":{"enabled":false,"idle-conn-timeout":"300s","max-idle-conns-per-host":2},"keys":[{"api-key":"one","connection-pool":{"idle-conn-timeout":"60s"}},{"api-key":"two","connection-pool":{}},{"api-key":"three","connection-pool":{"enabled":false,"max-idle-conns-per-host":0}},{"api-key":"four","connection-pool":{"enabled":null}},{"api-key":"five"}]}]`
 	gateway := &groupsGateway{family: "codex", stored: stored, runtime: `{"codex-api-key":[{"api-key":"one","base-url":"https://relay.test"},{"api-key":"two","base-url":"https://relay.test"},{"api-key":"three","base-url":"https://relay.test"},{"api-key":"four","base-url":"https://relay.test"},{"api-key":"five","base-url":"https://relay.test"}]}`}
 	client := newGroupsClient(t, gateway)
@@ -490,6 +506,7 @@ func TestUpdateConfigAPIKeysPreservesConnectionPoolInheritance(t *testing.T) {
 }
 
 func TestUpdateConfigAPIKeysEditsOnlyRequestedPoolLayer(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		isGroup bool
@@ -554,4 +571,371 @@ func TestUpdateConfigAPIKeysEditsOnlyRequestedPoolLayer(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestUpdateConfigAPIKeysAllowVertexSignaturesGroupSemantics(t *testing.T) {
+	t.Parallel()
+	for _, family := range []ConfigKeyFamily{ConfigFamilyGemini, ConfigFamilyInteractions} {
+		t.Run(string(family), func(t *testing.T) {
+			stored := `[{"name":"vertex-relay","base-url":"https://relay.test/v1","allow-vertex-signatures":true,"keys":[{"api-key":"k1"},{"api-key":"k2"},{"api-key":"k3","allow-vertex-signatures":false}]}]`
+			runtime := fmt.Sprintf(`{"%s":[{"api-key":"k1","auth-index":"a1","base-url":"https://relay.test/v1","allow-vertex-signatures":true},{"api-key":"k2","auth-index":"a2","base-url":"https://relay.test/v1","allow-vertex-signatures":true},{"api-key":"k3","auth-index":"a3","base-url":"https://relay.test/v1"}]}`, family.ConfigSection())
+			gateway := &groupsGateway{family: string(family), stored: stored, runtime: runtime}
+			client := newGroupsClient(t, gateway)
+
+			entries, err := client.EditableConfigAPIKeys(context.Background(), family)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !entries[0].AllowVertexSignatures || !entries[1].AllowVertexSignatures || entries[2].AllowVertexSignatures {
+				t.Fatalf("flattened allow-vertex-signatures = [%v, %v, %v], want [true, true, false]",
+					entries[0].AllowVertexSignatures, entries[1].AllowVertexSignatures, entries[2].AllowVertexSignatures)
+			}
+
+			// Editing k1 to false keeps it in the group with an explicit false override instead of dropping it and re-inheriting true.
+			entries[0].AllowVertexSignatures = false
+			if err := client.UpdateConfigAPIKeys(context.Background(), family, entries); err != nil {
+				t.Fatal(err)
+			}
+			wantOverride := decodeGroups(t, `[{"name":"vertex-relay","base-url":"https://relay.test/v1","allow-vertex-signatures":true,"keys":[{"api-key":"k1","allow-vertex-signatures":false},{"api-key":"k2"},{"api-key":"k3","allow-vertex-signatures":false}]}]`)
+			if !reflect.DeepEqual(gateway.written, wantOverride) {
+				t.Fatalf("per-key false override:\n got: %#v\nwant: %#v", gateway.written, wantOverride)
+			}
+
+			// Turning off the last remaining true key drops allow-vertex-signatures from the group and
+			// inherited keys while keeping k3's explicit per-key false pin intact.
+			entries[1].AllowVertexSignatures = false
+			if err := client.UpdateConfigAPIKeys(context.Background(), family, entries); err != nil {
+				t.Fatal(err)
+			}
+			wantCleared := decodeGroups(t, `[{"name":"vertex-relay","base-url":"https://relay.test/v1","keys":[{"api-key":"k1"},{"api-key":"k2"},{"api-key":"k3","allow-vertex-signatures":false}]}]`)
+			if !reflect.DeepEqual(gateway.written, wantCleared) {
+				t.Fatalf("all keys false:\n got: %#v\nwant: %#v", gateway.written, wantCleared)
+			}
+		})
+	}
+
+	t.Run("explicit_false_key_survives_unrelated_write_and_subsequent_group_enable", func(t *testing.T) {
+		stored := `[{"name":"relay","base-url":"https://relay.test/v1","allow-vertex-signatures":false,"keys":[{"api-key":"k1","allow-vertex-signatures":false},{"api-key":"k2"}]}]`
+		runtime := `{"gemini-api-key":[{"api-key":"k1","auth-index":"a1","base-url":"https://relay.test/v1"},{"api-key":"k2","auth-index":"a2","base-url":"https://relay.test/v1"}]}`
+		gateway := &groupsGateway{family: "gemini", stored: stored, runtime: runtime}
+		client := newGroupsClient(t, gateway)
+
+		entries, err := client.EditableConfigAPIKeys(context.Background(), ConfigFamilyGemini)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Unrelated edit triggers regrouping while both group and key are false.
+		entries[1].Headers = map[string]string{"X-Route": "unrelated"}
+		if err := client.UpdateConfigAPIKeys(context.Background(), ConfigFamilyGemini, entries); err != nil {
+			t.Fatal(err)
+		}
+		wantAfterUnrelated := decodeGroups(t, `[{"name":"relay","base-url":"https://relay.test/v1","keys":[{"api-key":"k1","allow-vertex-signatures":false},{"api-key":"k2","headers":{"X-Route":"unrelated"}}]}]`)
+		if !reflect.DeepEqual(gateway.written, wantAfterUnrelated) {
+			t.Fatalf("unrelated write dropped explicit false pin:\n got: %#v\nwant: %#v", gateway.written, wantAfterUnrelated)
+		}
+
+		// Later changing the group default to true must NOT enable signatures for k1.
+		gateway.written[0]["allow-vertex-signatures"] = true
+		promoted, err := json.Marshal(gateway.written)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateway.stored = string(promoted)
+		reloaded, err := client.EditableConfigAPIKeys(context.Background(), ConfigFamilyGemini)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reloaded[0].AllowVertexSignatures {
+			t.Fatalf("k1 unexpectedly inherited group allow-vertex-signatures=true after unrelated write")
+		}
+		if !reloaded[1].AllowVertexSignatures {
+			t.Fatalf("k2 failed to inherit group allow-vertex-signatures=true")
+		}
+	})
+
+	t.Run("explicit_false_group_with_true_key_override", func(t *testing.T) {
+		stored := `[{"name":"relay","base-url":"https://relay.test/v1","allow-vertex-signatures":false,"keys":[{"api-key":"k1"},{"api-key":"k2"}]}]`
+		runtime := `{"gemini-api-key":[{"api-key":"k1","auth-index":"a1","base-url":"https://relay.test/v1"},{"api-key":"k2","auth-index":"a2","base-url":"https://relay.test/v1"}]}`
+		gateway := &groupsGateway{family: "gemini", stored: stored, runtime: runtime}
+		client := newGroupsClient(t, gateway)
+
+		entries, err := client.EditableConfigAPIKeys(context.Background(), ConfigFamilyGemini)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries[0].AllowVertexSignatures = true
+		if err := client.UpdateConfigAPIKeys(context.Background(), ConfigFamilyGemini, entries); err != nil {
+			t.Fatal(err)
+		}
+		want := decodeGroups(t, `[{"name":"relay","base-url":"https://relay.test/v1","allow-vertex-signatures":false,"keys":[{"api-key":"k1","allow-vertex-signatures":true},{"api-key":"k2"}]}]`)
+		if !reflect.DeepEqual(gateway.written, want) {
+			t.Fatalf("explicit false group + true override:\n got: %#v\nwant: %#v", gateway.written, want)
+		}
+	})
+}
+
+func TestStoredConfigKeyGroupDisableAndRuntimeMembership(t *testing.T) {
+	t.Parallel()
+	t.Run("enable_key_with_star_only_override_preserves_explicit_empty_over_group_exclusions", func(t *testing.T) {
+		raw := map[string]any{
+			"name":            "relay",
+			"base-url":        "https://relay.test/v1",
+			"excluded-models": []any{"legacy-*"},
+			"priority":        float64(5),
+			"keys": []any{
+				map[string]any{"api-key": "k1", "excluded-models": []any{"*"}, "priority": float64(9)},
+				map[string]any{"api-key": "k2", "excluded-models": []any{"legacy-*", "*"}},
+				map[string]any{"api-key": "k3"},
+			},
+		}
+		group := StoredConfigKeyGroupFromMap(raw)
+		ApplyGroupDisabledState(&group, false)
+		// Group defaults stay intact (legacy-* kept, priority kept).
+		if !reflect.DeepEqual(group.RawGroup["excluded-models"], []any{"legacy-*"}) || group.RawGroup["priority"] != float64(5) {
+			t.Fatalf("group defaults altered: %#v", group.RawGroup)
+		}
+		// k1 had explicit ["*"], so removing "*" MUST keep explicit [] rather than deleting the field
+		// and accidentally inheriting the group's ["legacy-*"].
+		if got, ok := group.RawKeys[0]["excluded-models"].([]any); !ok || len(got) != 0 {
+			t.Fatalf("k1 excluded-models = %#v, want explicit empty []", group.RawKeys[0]["excluded-models"])
+		}
+		if group.RawKeys[0]["priority"] != float64(9) {
+			t.Fatalf("k1 priority lost: %#v", group.RawKeys[0])
+		}
+		// k2 keeps its explicit ["legacy-*"] override even though it equals the group default.
+		if !reflect.DeepEqual(group.RawKeys[1]["excluded-models"], []any{"legacy-*"}) {
+			t.Fatalf("k2 excluded-models = %#v, want [legacy-*]", group.RawKeys[1]["excluded-models"])
+		}
+		// k3 had no override and stays inheriting.
+		if _, has := group.RawKeys[2]["excluded-models"]; has {
+			t.Fatalf("k3 gained unexpected override: %#v", group.RawKeys[2])
+		}
+	})
+
+	t.Run("span_bounds_and_runtime_view_preserve_group_membership", func(t *testing.T) {
+		stored := `[{"name":"team","base-url":"https://relay.test/v1","keys":[{"api-key":"k1"},{"api-key":"k2"}]},{"name":"solo","base-url":"https://solo.test/v1","keys":[{"api-key":"k3"}]}]`
+		runtime := `{"codex-api-key":[{"api-key":"k1","auth-index":"a1","base-url":"https://relay.test/v1"},{"api-key":"k2","auth-index":"a2","base-url":"https://relay.test/v1"},{"api-key":"k3","auth-index":"a3","base-url":"https://solo.test/v1"}]}`
+		gateway := &groupsGateway{family: "codex", stored: stored, runtime: runtime}
+		client := newGroupsClient(t, gateway)
+
+		entries, err := client.EditableConfigAPIKeys(context.Background(), ConfigFamilyCodex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Bounds safety on ConfigKeyGroupSpan.
+		if _, _, ok := ConfigKeyGroupSpan(entries, -1); ok {
+			t.Fatal("negative index matched a group span")
+		}
+		if _, _, ok := ConfigKeyGroupSpan(entries, len(entries)); ok {
+			t.Fatal("out-of-bounds index matched a group span")
+		}
+		start, end, ok := ConfigKeyGroupSpan(entries, 1)
+		if !ok || start != 0 || end != 2 {
+			t.Fatalf("span for index 1 = [%d,%d) ok=%t, want [0,2) true", start, end, ok)
+		}
+		// Cloning via ProviderRuntimeView + CopyRuntimeMetadataFrom (used by StateCoordinator)
+		// must preserve SameConfigKeyGroup membership.
+		cloned := make([]ConfigAPIKey, len(entries))
+		for i, entry := range entries {
+			cloned[i] = entry.ProviderRuntimeView()
+			cloned[i].CopyRuntimeMetadataFrom(entry)
+		}
+		if !SameConfigKeyGroup(cloned[0], cloned[1]) || SameConfigKeyGroup(cloned[1], cloned[2]) {
+			t.Fatal("runtime clone lost v8 group membership")
+		}
+	})
+
+	t.Run("openai_compat_duplicate_keys_keep_distinct_runtime_auth_indexes_in_order", func(t *testing.T) {
+		provider := OpenAICompatibility{
+			Name: "dup",
+			APIKeyEntries: []APIKeyEntry{
+				{APIKey: "same-key"},
+				{APIKey: "same-key"},
+			},
+		}
+		runtime := OpenAICompatibility{
+			Name: "dup",
+			APIKeyEntries: []APIKeyEntry{
+				{APIKey: "same-key", AuthIndex: "auth-first"},
+				{APIKey: "same-key", AuthIndex: "auth-second"},
+			},
+		}
+		attachOpenAICompatRuntimeAuthIndexes(&provider, runtime)
+		if provider.APIKeyEntries[0].AuthIndex != "auth-first" || provider.APIKeyEntries[1].AuthIndex != "auth-second" {
+			t.Fatalf("duplicate key auth indexes collided: %#v", provider.APIKeyEntries)
+		}
+	})
+
+	t.Run("twin_check_compares_resolved_endpoints_not_implicit_wildcard", func(t *testing.T) {
+		// Group 0 uses implicit Gemini default endpoint; group 1 uses same key on an explicit relay URL.
+		stored := `[{"name":"official","keys":[{"api-key":"shared-gem-key"}]},{"name":"relay","base-url":"https://relay.test/v1","keys":[{"api-key":"shared-gem-key"}]}]`
+		runtime := `{"gemini-api-key":[{"api-key":"shared-gem-key","auth-index":"g-off","base-url":"https://generativelanguage.googleapis.com"},{"api-key":"shared-gem-key","auth-index":"g-rel","base-url":"https://relay.test/v1"}]}`
+		gateway := &groupsGateway{family: "gemini", stored: stored, runtime: runtime}
+		client := newGroupsClient(t, gateway)
+
+		err := client.MutateConfigKeyGroup(context.Background(), ConfigFamilyGemini, 0, func(_ []ConfigAPIKey, group StoredConfigKeyGroup, _ []ConfigAPIKey, _ *ConfigAPIKey, _ string) (*StoredConfigKeyGroup, error) {
+			group.RawGroup["prefix"] = "official"
+			return &group, nil
+		})
+		if err != nil {
+			t.Fatalf("implicit default group falsely blocked by explicit relay group: %v", err)
+		}
+
+		// True same-endpoint twin (explicit default URL matching implicit default) must still be refused.
+		storedTwin := `[{"name":"official","keys":[{"api-key":"shared-gem-key"}]},{"name":"official-dup","base-url":"https://generativelanguage.googleapis.com/","keys":[{"api-key":"shared-gem-key"}]}]`
+		runtimeTwin := `{"gemini-api-key":[{"api-key":"shared-gem-key","auth-index":"g-off","base-url":"https://generativelanguage.googleapis.com"}]}`
+		twinGateway := &groupsGateway{family: "gemini", stored: storedTwin, runtime: runtimeTwin}
+		twinClient := newGroupsClient(t, twinGateway)
+
+		err = twinClient.MutateConfigKeyGroup(context.Background(), ConfigFamilyGemini, 0, func(_ []ConfigAPIKey, group StoredConfigKeyGroup, _ []ConfigAPIKey, _ *ConfigAPIKey, _ string) (*StoredConfigKeyGroup, error) {
+			return &group, nil
+		})
+		if !errors.Is(err, ErrProviderSourceConflict) {
+			t.Fatalf("true same-endpoint twin err = %v, want ErrProviderSourceConflict", err)
+		}
+	})
+}
+
+func TestDisableImageGenerationWireAndGroupSemantics(t *testing.T) {
+	t.Parallel()
+
+	t.Run("json_wire_round_trip", func(t *testing.T) {
+		raw := `[
+			{"api-key":"k-inherit","base-url":"https://codex.test/v1"},
+			{"api-key":"k-false","base-url":"https://codex.test/v1","disable-image-generation":false},
+			{"api-key":"k-true","base-url":"https://codex.test/v1","disable-image-generation":true},
+			{"api-key":"k-chat","base-url":"https://codex.test/v1","disable-image-generation":" CHAT "},
+			{"api-key":"k-pass","base-url":"https://codex.test/v1","disable-image-generation":"passthrough"},
+			{"api-key":"k-null","base-url":"https://codex.test/v1","disable-image-generation":null}
+		]`
+		var keys []ConfigAPIKey
+		if err := json.Unmarshal([]byte(raw), &keys); err != nil {
+			t.Fatalf("unmarshal keys: %v", err)
+		}
+		wantModes := []*DisableImageGenerationMode{
+			nil,
+			ptrDisableImageGenMode(DisableImageGenerationFalse),
+			ptrDisableImageGenMode(DisableImageGenerationTrue),
+			ptrDisableImageGenMode(DisableImageGenerationChat),
+			ptrDisableImageGenMode(DisableImageGenerationPassthrough),
+			nil,
+		}
+		for i, want := range wantModes {
+			got := keys[i].DisableImageGeneration
+			if want == nil {
+				if got != nil {
+					t.Fatalf("keys[%d].DisableImageGeneration = %q, want nil", i, *got)
+				}
+				continue
+			}
+			if got == nil || *got != *want {
+				t.Fatalf("keys[%d].DisableImageGeneration = %v, want %q", i, got, *want)
+			}
+		}
+
+		encoded, err := json.Marshal(keys)
+		if err != nil {
+			t.Fatalf("marshal keys: %v", err)
+		}
+		var wire []map[string]any
+		if err := json.Unmarshal(encoded, &wire); err != nil {
+			t.Fatalf("decode wire: %v", err)
+		}
+		if _, has := wire[0]["disable-image-generation"]; has {
+			t.Fatalf("wire[0] unexpectedly included disable-image-generation: %#v", wire[0])
+		}
+		if wire[1]["disable-image-generation"] != false {
+			t.Fatalf("wire[1] disable-image-generation = %#v (%T), want bool false", wire[1]["disable-image-generation"], wire[1]["disable-image-generation"])
+		}
+		if wire[2]["disable-image-generation"] != true {
+			t.Fatalf("wire[2] disable-image-generation = %#v (%T), want bool true", wire[2]["disable-image-generation"], wire[2]["disable-image-generation"])
+		}
+		if wire[3]["disable-image-generation"] != "chat" {
+			t.Fatalf("wire[3] disable-image-generation = %#v, want \"chat\"", wire[3]["disable-image-generation"])
+		}
+		if wire[4]["disable-image-generation"] != "passthrough" {
+			t.Fatalf("wire[4] disable-image-generation = %#v, want \"passthrough\"", wire[4]["disable-image-generation"])
+		}
+		if _, has := wire[5]["disable-image-generation"]; has {
+			t.Fatalf("wire[5] unexpectedly included disable-image-generation: %#v", wire[5])
+		}
+	})
+
+	t.Run("v8_group_preserves_pointer_semantics_and_explicit_false", func(t *testing.T) {
+		stored := `[{"name":"azure","base-url":"https://azure.test/v1","disable-image-generation":"chat","keys":[{"api-key":"k1"},{"api-key":"k2","disable-image-generation":null},{"api-key":"k3","disable-image-generation":false}]}]`
+		runtime := `{"codex-api-key":[{"api-key":"k1","auth-index":"a1","base-url":"https://azure.test/v1","disable-image-generation":"chat"},{"api-key":"k2","auth-index":"a2","base-url":"https://azure.test/v1","disable-image-generation":"chat"},{"api-key":"k3","auth-index":"a3","base-url":"https://azure.test/v1","disable-image-generation":false}]}`
+		gateway := &groupsGateway{family: "codex", stored: stored, runtime: runtime}
+		client := newGroupsClient(t, gateway)
+
+		entries, err := client.EditableConfigAPIKeys(context.Background(), ConfigFamilyCodex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// k2 had explicit null so it inherits the group's "chat"; k3 keeps explicit false.
+		if entries[0].DisableImageGeneration == nil || *entries[0].DisableImageGeneration != DisableImageGenerationChat ||
+			entries[1].DisableImageGeneration == nil || *entries[1].DisableImageGeneration != DisableImageGenerationChat ||
+			entries[2].DisableImageGeneration == nil || *entries[2].DisableImageGeneration != DisableImageGenerationFalse {
+			t.Fatalf("flattened modes = [%v, %v, %v], want [chat, chat, false]",
+				entries[0].DisableImageGeneration, entries[1].DisableImageGeneration, entries[2].DisableImageGeneration)
+		}
+
+		// Setting k1 to explicit false keeps the single group with disable-image-generation="chat".
+		entries[0].DisableImageGeneration = ptrDisableImageGenMode(DisableImageGenerationFalse)
+		if err := client.UpdateConfigAPIKeys(context.Background(), ConfigFamilyCodex, entries); err != nil {
+			t.Fatal(err)
+		}
+		wantOverride := decodeGroups(t, `[{"name":"azure","base-url":"https://azure.test/v1","disable-image-generation":"chat","keys":[{"api-key":"k1","disable-image-generation":false},{"api-key":"k2"},{"api-key":"k3","disable-image-generation":false}]}]`)
+		if !reflect.DeepEqual(gateway.written, wantOverride) {
+			t.Fatalf("per-key override:\n got: %#v\nwant: %#v", gateway.written, wantOverride)
+		}
+
+		// Clearing k1 back to nil (inherit global) splits k1 into its own group because CPA v8
+		// cannot clear a non-nil group default on a single key inside the group.
+		entries[0].DisableImageGeneration = nil
+		if err := client.UpdateConfigAPIKeys(context.Background(), ConfigFamilyCodex, entries); err != nil {
+			t.Fatal(err)
+		}
+		wantSplit := decodeGroups(t, `[
+			{"name":"azure-2","base-url":"https://azure.test/v1","keys":[{"api-key":"k1"}]},
+			{"name":"azure","base-url":"https://azure.test/v1","disable-image-generation":"chat","keys":[{"api-key":"k2"},{"api-key":"k3","disable-image-generation":false}]}
+		]`)
+		if !reflect.DeepEqual(gateway.written, wantSplit) {
+			t.Fatalf("clear single key to global inherit:\n got: %#v\nwant: %#v", gateway.written, wantSplit)
+		}
+
+		// Clearing every key to nil keeps all keys in one group and drops the group field.
+		entries[1].DisableImageGeneration = nil
+		entries[2].DisableImageGeneration = nil
+		if err := client.UpdateConfigAPIKeys(context.Background(), ConfigFamilyCodex, entries); err != nil {
+			t.Fatal(err)
+		}
+		wantAllCleared := decodeGroups(t, `[{"name":"azure","base-url":"https://azure.test/v1","keys":[{"api-key":"k1"},{"api-key":"k2"},{"api-key":"k3"}]}]`)
+		if !reflect.DeepEqual(gateway.written, wantAllCleared) {
+			t.Fatalf("all keys cleared:\n got: %#v\nwant: %#v", gateway.written, wantAllCleared)
+		}
+	})
+
+	t.Run("explicit_false_group_survives_unrelated_edit", func(t *testing.T) {
+		stored := `[{"name":"enabled-group","base-url":"https://codex.test/v1","disable-image-generation":false,"keys":[{"api-key":"k1"},{"api-key":"k2"}]}]`
+		runtime := `{"codex-api-key":[{"api-key":"k1","auth-index":"a1","base-url":"https://codex.test/v1","disable-image-generation":false},{"api-key":"k2","auth-index":"a2","base-url":"https://codex.test/v1","disable-image-generation":false}]}`
+		gateway := &groupsGateway{family: "codex", stored: stored, runtime: runtime}
+		client := newGroupsClient(t, gateway)
+
+		entries, err := client.EditableConfigAPIKeys(context.Background(), ConfigFamilyCodex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries[0].Headers = map[string]string{"X-Test": "1"}
+		if err := client.UpdateConfigAPIKeys(context.Background(), ConfigFamilyCodex, entries); err != nil {
+			t.Fatal(err)
+		}
+		want := decodeGroups(t, `[{"name":"enabled-group","base-url":"https://codex.test/v1","disable-image-generation":false,"keys":[{"api-key":"k1","headers":{"X-Test":"1"}},{"api-key":"k2"}]}]`)
+		if !reflect.DeepEqual(gateway.written, want) {
+			t.Fatalf("explicit false group after unrelated edit:\n got: %#v\nwant: %#v", gateway.written, want)
+		}
+	})
+}
+
+func ptrDisableImageGenMode(m DisableImageGenerationMode) *DisableImageGenerationMode {
+	return &m
 }

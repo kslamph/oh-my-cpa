@@ -22,10 +22,21 @@ const recoveryPluginCredentialFixture = `{"id":"runtime-zcode-id","name":"zcode-
 
 const recoveryCopilotCredentialFixture = `{"id":"runtime-copilot-id","name":"copilot-42.json","auth_index":"idx-copilot","type":"copilot","provider":"copilot","requires_sign_in":true,"renewal_state":"sign_in_required"}`
 
+const (
+	recoveryDisabledAccountOnHoldFixture = `{"id":"runtime-claude-hold","name":"claude-hold.json","auth_index":"idx-hold","type":"claude","provider":"claude","status":"disabled","disabled":true,"requires_sign_in":false,"renewal_state":"disabled","recovery_stage":"loaded","adopted":true,"inference_verified":false,"renewal_verified":false,"refresh_error":{"code":"account_on_hold","http_status":400,"message":"Account disabled: OPAQUE-SECRET","access_token":"OPAQUE-SECRET","failure_stage":"PRIVATE-STAGE","receipt":"PRIVATE-RECEIPT","journal":{"refresh_token":"OPAQUE-SECRET"}},"refresh_token":"OPAQUE-SECRET"}`
+	recoveryDisabledPlainFixture         = `{"id":"runtime-codex-disabled","name":"codex-disabled.json","auth_index":"idx-disabled","type":"codex","provider":"codex","status":"disabled","disabled":true,"requires_sign_in":false,"renewal_state":"disabled","adopted":true,"inference_verified":true,"renewal_verified":false}`
+)
+
 func TestCredentialRecoveryProjectionAndVerification(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ code, wantCode string }{
 		{"invalid_grant", "invalid_grant"},
 		{"refresh_outcome_unknown", "refresh_outcome_unknown"},
+		{"antigravity_terminal_oauth_grant", "antigravity_terminal_oauth_grant"},
+		{"account_on_hold", "account_on_hold"},
+		{"tos_violation", "tos_violation"},
+		{"validation_required", "validation_required"},
+		{"terminal_unauthorized", "terminal_unauthorized"},
 		{"new_provider_error", "refresh_failed"},
 		{"refresh_outcome_unknown OPAQUE-SECRET", "refresh_failed"},
 	} {
@@ -79,6 +90,7 @@ func TestCredentialRecoveryProjectionAndVerification(t *testing.T) {
 }
 
 func TestTargetedOAuthRecoveryNeverDowngrades(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"targeted", "opt_in", "stale", "provider_mismatch", "old_cpa", "missing_endpoint", "missing_state", "missing_target", "different_target", "wrong_account", "plugin_entry", "plugin_family", "plugin_sibling_entry", "plugin_entry_unreported", "copilot_device", "copilot_provider_mismatch"} {
 		t.Run(scenario, func(t *testing.T) {
 			isPlugin := strings.HasPrefix(scenario, "plugin_")
@@ -207,7 +219,84 @@ func TestTargetedOAuthRecoveryNeverDowngrades(t *testing.T) {
 	}
 }
 
+func TestDisabledRenewalStateProjectionAndTargetedRecovery(t *testing.T) {
+	t.Parallel()
+	client, base, recorder := startAuthFilesTestServer(t, "management-secret-value", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v8/management/credentials":
+			fmt.Fprintf(w, `{"files":[%s,%s]}`, recoveryDisabledAccountOnHoldFixture, recoveryDisabledPlainFixture)
+		case "/v8/management/oauth/auth-url":
+			var body struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			targetID := "runtime-claude-hold"
+			if body.Name == "codex-disabled.json" {
+				targetID = "runtime-codex-disabled"
+			}
+			fmt.Fprintf(w, `{"url":"https://auth.example.test/authorize","state":"private-state","target_auth_id":%q}`, targetID)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	response, raw := doJSON(t, client, http.MethodGet, base+"/omc/api/v1/management/auth-files", "")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("list: %d %s", response.StatusCode, raw)
+	}
+	for _, private := range []string{"OPAQUE-SECRET", "PRIVATE-STAGE", "PRIVATE-RECEIPT", `"message"`, `"failure_stage"`, `"receipt"`, `"journal"`, `"refresh_token"`} {
+		if strings.Contains(string(raw), private) {
+			t.Fatalf("unsafe material in disabled credential list projection: %s", raw)
+		}
+	}
+	var listed struct {
+		Files []map[string]any `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil || len(listed.Files) != 2 {
+		t.Fatalf("unexpected auth files response: %s (%v)", raw, err)
+	}
+
+	hold := listed.Files[0]
+	if hold["recovery_supported"] != true || hold["renewal_state"] != "disabled" || hold["requires_sign_in"] != false || hold["disabled"] != true {
+		t.Fatalf("account_on_hold disabled projection incorrect: %+v", hold)
+	}
+	holdErr, ok := hold["refresh_error"].(map[string]any)
+	if !ok || len(holdErr) != 2 || holdErr["code"] != "account_on_hold" || holdErr["http_status"] != float64(400) {
+		t.Fatalf("account_on_hold refresh_error incorrect: %+v", hold["refresh_error"])
+	}
+
+	plain := listed.Files[1]
+	if plain["recovery_supported"] != true || plain["renewal_state"] != "disabled" || plain["requires_sign_in"] != false || plain["disabled"] != true {
+		t.Fatalf("plain disabled projection incorrect: %+v", plain)
+	}
+
+	for _, start := range []struct {
+		body, wantProvider, wantName, wantIndex string
+	}{
+		// OMC accepts provider aliases like "anthropic" and normalizes them to CPA's login provider ("claude").
+		{`{"provider":"anthropic","name":"claude-hold.json","auth_index":"idx-hold"}`, "claude", "claude-hold.json", "idx-hold"},
+		{`{"provider":"codex","name":"codex-disabled.json","auth_index":"idx-disabled"}`, "codex", "codex-disabled.json", "idx-disabled"},
+	} {
+		resp, startRaw := doJSON(t, client, http.MethodPost, base+"/omc/api/v1/management/oauth/start", start.body)
+		if resp.StatusCode != http.StatusOK || strings.Contains(string(startRaw), "OPAQUE-SECRET") {
+			t.Fatalf("targeted recovery for %s = %d %s", start.wantName, resp.StatusCode, startRaw)
+		}
+		var forwarded map[string]any
+		if err := json.Unmarshal([]byte(recorder.last(t, http.MethodPost, "/v8/management/oauth/auth-url").Body), &forwarded); err != nil {
+			t.Fatal(err)
+		}
+		if forwarded["provider"] != start.wantProvider || forwarded["name"] != start.wantName || forwarded["auth_index"] != start.wantIndex {
+			t.Fatalf("targeted start payload mismatch: %+v", forwarded)
+		}
+	}
+	if got := recorder.count(http.MethodPost, "/v8/management/oauth/auth-url"); got != 2 {
+		t.Fatalf("auth-url calls = %d, want 2", got)
+	}
+}
+
 func TestCredentialRecoveryAuditAdmissionAndLandedOutcome(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []string{"start", "verify"} {
 		for _, phase := range []string{"attempt", "success"} {
 			t.Run(operation+"_"+phase, func(t *testing.T) {
@@ -256,6 +345,7 @@ func TestCredentialRecoveryAuditAdmissionAndLandedOutcome(t *testing.T) {
 }
 
 func TestOAuthRecoveryPrivateFailureBoundary(t *testing.T) {
+	t.Parallel()
 	client, base, repo := startDashboardTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v8/management/oauth/status":
@@ -301,6 +391,7 @@ func TestOAuthRecoveryPrivateFailureBoundary(t *testing.T) {
 }
 
 func TestCredentialVerificationHonoursProviderWriteGate(t *testing.T) {
+	t.Parallel()
 	var verifications atomic.Int32
 	var handler *Handler
 	client, base, _ := startDashboardTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -332,6 +423,7 @@ func TestCredentialVerificationHonoursProviderWriteGate(t *testing.T) {
 }
 
 func TestVerifyCredentialReleasesCredentialCooldownAndRefreshesQuota(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	recoverAt := now.Add(2 * time.Hour)
 	modelRecoverAt := now.Add(3 * time.Hour)
@@ -479,6 +571,7 @@ func TestVerifyCredentialReleasesCredentialCooldownAndRefreshesQuota(t *testing.
 }
 
 func TestVerifyCredentialDistinguishes409VerificationNotApplied(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	recoverAt := now.Add(2 * time.Hour)
 
@@ -558,6 +651,7 @@ func TestVerifyCredentialDistinguishes409VerificationNotApplied(t *testing.T) {
 }
 
 func TestCPAAuthoritativeProjectionReleasesStaleLocalCredentialCooldown(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	recoverAt := now.Add(2 * time.Hour)
 	modelRecoverAt := now.Add(3 * time.Hour)
@@ -712,6 +806,7 @@ func TestCPAAuthoritativeProjectionReleasesStaleLocalCredentialCooldown(t *testi
 }
 
 func TestVerifyCredentialPreservesCooldownOnLegacyCPAAndNewerIngest(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	recoverAt := now.Add(2 * time.Hour)
 	var repoRef *repository.Repository
@@ -838,6 +933,7 @@ func TestVerifyCredentialPreservesCooldownOnLegacyCPAAndNewerIngest(t *testing.T
 }
 
 func TestRestoredQuotaVetoedByMixedForceCooldownAndAutoRefreshReconcilesWithActiveModel(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	futureAt := now.Add(2 * time.Hour)
 	pastAt := now.Add(-10 * time.Minute)
@@ -916,6 +1012,7 @@ func TestRestoredQuotaVetoedByMixedForceCooldownAndAutoRefreshReconcilesWithActi
 }
 
 func TestCPAAuthoritativeProjectionDoesNotClearCooldownIngestedAfterSnapshotStarted(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	recoverAt := now.Add(2 * time.Hour)
 	var repoRef *repository.Repository

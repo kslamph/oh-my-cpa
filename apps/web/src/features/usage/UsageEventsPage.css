@@ -1,0 +1,326 @@
+/* Request explorer: quiet chrome, one scrollable stream, detail on demand. */
+.request-events-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  row-gap: 16px;
+  height: calc(100dvh - var(--app-header-height) - var(--app-body-inset) * 2);
+  min-height: 640px;
+  /* Wider than the console's other pages: the request table is the densest, and a large screen's
+     room goes into its gaps and its names (`requestSpareRoom`). */
+  max-width: 2240px;
+  padding-bottom: 24px;
+}
+.request-events-page .terminal-page-head {
+  margin-bottom: 0;
+  gap: 12px;
+  align-items: center;
+}
+.request-window {
+  color: var(--muted);
+  margin: 2px 0 0;
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+.request-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.request-ingest-trigger {
+  padding-inline: 6px;
+}
+.request-stream-slot {
+  flex: 1;
+  min-height: 310px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  z-index: 2;
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  /* overflow: clip clips the translated stream without creating a programmatic scroll
+     container, so keyboard focus inside the list can never scroll the slot itself. */
+  overflow: clip;
+}
+.request-stream {
+  border: 0;
+  --req-grid-columns: 20px 108px 76px 168px minmax(160px, 1fr) 92px 92px 92px 120px 64px 60px 128px 112px 14px;
+  --req-grid-gap: 16px;
+  --req-pad-inline: 20px;
+  --req-min-width: 1554px;
+  flex: 1;
+  min-height: 310px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  border-radius: var(--radius-xl);
+  position: relative;
+}
+/* The slot clips the stream it slides, and would clip an edge drawn outside it with it. So this
+   enclosure draws its ring inside: the top and sides on an overlay over the stream, the bottom and
+   its corners on the pagination, which stays at the slot's visible bottom while the stream slides.
+   The overlay reaches a pixel past the stream so its own bottom never doubles the pagination's. */
+.request-stream::after,
+.request-pagination::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--edge-ring);
+}
+.request-stream::after {
+  inset: 0 0 -1px;
+  z-index: 4;
+  border-radius: inherit;
+}
+.request-pagination::after {
+  inset: auto 0 0;
+  height: var(--radius-xl);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  clip-path: inset(1px 0 0);
+}
+.request-pagination {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 18px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-caption);
+  color: var(--muted);
+}
+.request-pagination .request-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.request-list-host {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 240px;
+  min-width: var(--req-min-width, 1554px);
+  overflow: hidden;
+  position: relative;
+}
+.request-list-host > .empty-state {
+  margin: 64px 16px;
+}
+.request-loading,
+.request-empty-error {
+  padding: 24px;
+}
+.request-table-scroll-area {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 240px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  position: relative;
+}
+/* Columns hidden by the operator or folded for narrow desktop widths leave the
+   table grid together via `data-hidden-columns`, and dynamic seams open between
+   right-aligned figures and left-aligned text (or adjacent name columns) via
+   `data-seam-columns`. Both rules stay gated on `:not(.is-stacked)` (the ResizeObserver
+   threshold in `useRequestColumnLayout`) so the stacked card layout at or below 1000px
+   keeps every cell and its line-break pseudo-elements intact without forcing CSS
+   container-query re-evaluation across scrolling virtualized rows. */
+.request-stream:not(.is-stacked)[data-hidden-columns~='time'] :is(.req-th-time, .req-col-time),
+.request-stream:not(.is-stacked)[data-hidden-columns~='result'] :is(.req-th-result, .req-col-result),
+.request-stream:not(.is-stacked)[data-hidden-columns~='provider'] :is(.req-th-provider, .req-col-provider),
+.request-stream:not(.is-stacked)[data-hidden-columns~='model'] :is(.req-th-model, .req-col-model),
+.request-stream:not(.is-stacked)[data-hidden-columns~='mode'] :is(.req-th-mode, .req-col-mode),
+.request-stream:not(.is-stacked)[data-hidden-columns~='tps'] :is(.req-th-tps, .req-col-tps),
+.request-stream:not(.is-stacked)[data-hidden-columns~='latency'] :is(.req-th-latency, .req-col-latency),
+.request-stream:not(.is-stacked)[data-hidden-columns~='tokens'] :is(.req-th-tokens, .req-col-tokens),
+.request-stream:not(.is-stacked)[data-hidden-columns~='cost'] :is(.req-th-cost, .req-col-cost),
+.request-stream:not(.is-stacked)[data-hidden-columns~='cache'] :is(.req-th-cache, .req-col-cache),
+.request-stream:not(.is-stacked)[data-hidden-columns~='key'] :is(.req-th-key, .req-col-key),
+.request-stream:not(.is-stacked)[data-hidden-columns~='client'] :is(.req-th-client, .req-col-client) {
+  display: none;
+}
+.request-stream:not(.is-stacked)[data-seam-columns~='time'] :is(.req-th-time, .req-col-time),
+.request-stream:not(.is-stacked)[data-seam-columns~='result'] :is(.req-th-result, .req-col-result),
+.request-stream:not(.is-stacked)[data-seam-columns~='provider'] :is(.req-th-provider, .req-col-provider),
+.request-stream:not(.is-stacked)[data-seam-columns~='model'] :is(.req-th-model, .req-col-model),
+.request-stream:not(.is-stacked)[data-seam-columns~='mode'] :is(.req-th-mode, .req-col-mode),
+.request-stream:not(.is-stacked)[data-seam-columns~='tps'] :is(.req-th-tps, .req-col-tps),
+.request-stream:not(.is-stacked)[data-seam-columns~='latency'] :is(.req-th-latency, .req-col-latency),
+.request-stream:not(.is-stacked)[data-seam-columns~='tokens'] :is(.req-th-tokens, .req-col-tokens),
+.request-stream:not(.is-stacked)[data-seam-columns~='cost'] :is(.req-th-cost, .req-col-cost),
+.request-stream:not(.is-stacked)[data-seam-columns~='cache'] :is(.req-th-cache, .req-col-cache),
+.request-stream:not(.is-stacked)[data-seam-columns~='key'] :is(.req-th-key, .req-col-key),
+.request-stream:not(.is-stacked)[data-seam-columns~='client'] :is(.req-th-client, .req-col-client) {
+  padding-inline-start: 16px;
+}
+/* The selection docks over the list's foot, so the rows never move when the first one is ticked;
+   while it stands the list scrolls far enough for its last row to clear it. */
+.request-selection-dock {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  color: var(--fg);
+  font-size: var(--text-caption);
+}
+.request-stream.is-selecting .request-list {
+  padding-bottom: 72px;
+}
+/* The row layout is chosen by the *list's* width (`REQUEST_STACK_WIDTH` = 1000px in
+   `useRequestColumnLayout`), not by the viewport's width. Driving `.is-stacked` from
+   the stream's existing `ResizeObserver` gives identical list-width responsiveness
+   without Blink's container-query layout overhead during virtualized scrolling. */
+.request-stream.is-stacked .request-table-scroll-area {
+  overflow-x: visible;
+}
+.request-stream.is-stacked .request-list-host {
+  min-width: 100%;
+}
+.request-group-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  font-size: var(--text-caption);
+  padding: 10px 18px;
+  background: var(--surface);
+}
+.request-group-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.request-group-client {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.request-group-client > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.request-group-title > span {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+.request-list .request-group-header {
+  background-image: none;
+  padding: 0;
+}
+.request-ingest {
+  max-width: min(340px, calc(100vw - 60px));
+  font-size: var(--text-caption);
+}
+.request-ingest p {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.request-detail-note {
+  font-size: var(--text-caption);
+  color: var(--muted);
+  line-height: var(--leading-relaxed);
+}
+/* The phone refinements, at the console's phone breakpoint rather than a third number of their
+   own.
+
+   The head is one row of state and tools: the shell's bar already names the page and the window
+   button already states the window, so neither is drawn twice. The list then runs to the screen's
+   own edges - on a phone the frame around it bought nothing and cost two gutters of every line. */
+@media (max-width: 640px) {
+  .request-events-page {
+    padding: 8px 12px 0;
+    row-gap: 8px;
+    min-height: 0;
+  }
+  .request-events-page .request-collapsible-header > .request-header-content {
+    gap: 8px;
+  }
+  .request-events-page .terminal-page-head {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .request-events-page .request-window {
+    display: none;
+  }
+  .request-events-page .terminal-page-heading {
+    position: absolute;
+  }
+  .request-events-page .terminal-page-head > .request-actions {
+    flex: 1;
+    flex-wrap: nowrap;
+    min-width: 0;
+    gap: 4px;
+  }
+  /* The ingest verdict is the one flexible item: it gives way first, and the tools keep the edge. */
+  .request-events-page .terminal-page-head > .request-actions > .request-ingest-trigger {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-inline-end: auto;
+    padding-inline: 6px;
+    overflow: hidden;
+  }
+  .request-events-page .terminal-page-head [data-slot="status-dot"] {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .request-events-page .terminal-page-head [data-slot="status-dot"] > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .request-stream-slot {
+    margin-inline: -12px;
+    border-radius: 0;
+    min-height: 0;
+  }
+  .request-stream {
+    border-radius: 0;
+    min-height: 0;
+  }
+  .request-stream::after,
+  .request-pagination::after {
+    content: none;
+  }
+  .request-pagination {
+    padding: 6px 12px max(6px, env(safe-area-inset-bottom));
+    flex-wrap: nowrap;
+  }
+  .request-pagination > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .request-pagination .request-actions {
+    flex: none;
+    flex-wrap: nowrap;
+  }
+  .request-group-title {
+    padding: 6px 12px;
+  }
+}
+/* ── touch: one scroller, nothing to bounce ─────────────────────────────────
+   On a phone, or wherever a finger is the main pointer, the page is exactly the content area
+   and the list is its only scroller. */
+@media (max-width: 640px), (pointer: coarse) {
+  .request-events-page,
+  .request-stream-slot,
+  .request-stream,
+  .request-table-scroll-area,
+  .request-list-host {
+    min-height: 0;
+  }
+}

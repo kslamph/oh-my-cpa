@@ -54,13 +54,11 @@ type Breakdown struct {
 // SelectTier picks the single override that governs a request. A tier applies
 // when all of its conditions hold: the billed service tier among its
 // service_tiers, min_prompt_tokens against the full input (cached tokens
-// included, as the providers count it) and a half-open window [start, end)
-// that wraps past midnight when end <= start. The window is read on the tier's
-// own clock (UTC unless it names a zone) at the request's own timestamp, so
-// late ingestion cannot move it and a zone's daylight saving moves the window
-// with the vendor's wall clock. Among applicable tiers a service-tier tier wins
-// over one without, then the highest threshold, then a windowed tier over an
-// unwindowed one, then list order — exactly one tier, never a stack. Providers
+// included, as the providers count it), and the schedule at the request instant
+// on the tier's billing clock (UTC unless it names a zone). Among applicable
+// tiers a service-tier tier wins over one without, then the highest threshold,
+// then a window over whole weekdays, then a weekday rule over an unscheduled
+// one, then list order — exactly one tier, never a stack. Providers
 // publish a priority lane as its own rate card, long-context rates included,
 // so the lane is matched first and a priority long-context price is one
 // explicit tier carrying both conditions.
@@ -76,7 +74,7 @@ func SelectTier(tiers []PriceTier, inputTokens, timestampMS int64, serviceTier s
 		if tier.MinPromptTokens > 0 && clampTokens(inputTokens) < tier.MinPromptTokens {
 			continue
 		}
-		if tier.HasWindow() && !tier.windowHolds(timestampMS) {
+		if (tier.UTCStart == nil) != (tier.UTCEnd == nil) || (tier.hasSchedule() && !tier.scheduleHolds(timestampMS)) {
 			continue
 		}
 		if best < 0 || tierOutranks(tier, tiers[best]) {
@@ -93,20 +91,21 @@ func tierOutranks(candidate, current PriceTier) bool {
 	if candidate.MinPromptTokens != current.MinPromptTokens {
 		return candidate.MinPromptTokens > current.MinPromptTokens
 	}
-	return candidate.HasWindow() && !current.HasWindow()
+	if candidate.HasWindow() != current.HasWindow() {
+		return candidate.HasWindow()
+	}
+	return candidate.hasSchedule() && !current.hasSchedule()
 }
 
-// windowHolds reports whether the instant falls inside the tier's window,
-// allowed weekdays, and non-excluded civil dates on the tier's billing clock.
-// A zone or calendar that cannot be resolved never applies rather than silently
-// falling back.
-func (t PriceTier) windowHolds(timestampMS int64) bool {
-	location, err := t.windowLocation()
+// scheduleHolds checks the window (if any), weekdays, and date exclusions on
+// the tier's billing clock. An unresolvable zone or calendar never applies.
+func (t PriceTier) scheduleHolds(timestampMS int64) bool {
+	location, err := t.billingLocation()
 	if err != nil {
 		return false
 	}
 	local := time.UnixMilli(timestampMS).In(location)
-	if !inWindow(local.Hour()*60+local.Minute(), *t.UTCStart, *t.UTCEnd) {
+	if t.HasWindow() && !inWindow(local.Hour()*60+local.Minute(), *t.UTCStart, *t.UTCEnd) {
 		return false
 	}
 	if !matchesWeekday(local.Weekday(), t.Weekdays) {
@@ -176,6 +175,13 @@ func Quote(price ModelPrice, channelMultiplier float64, tokens Tokens, timestamp
 	uncached -= min(uncached, clampTokens(tokens.CacheRead))
 	uncached -= min(uncached, clampTokens(tokens.CacheWrite))
 	total := new(big.Rat)
+	type pendingBucket struct {
+		kind   string
+		tokens int64
+		rate   float64
+		amount *big.Rat
+	}
+	pending := make([]pendingBucket, 0, 4)
 	for _, bucket := range []struct {
 		kind   string
 		tokens int64
@@ -192,11 +198,7 @@ func Quote(price ModelPrice, channelMultiplier float64, tokens Tokens, timestamp
 		}
 		amount := rate.Mul(rate, new(big.Rat).SetInt64(bucket.tokens))
 		total.Add(total, amount)
-		bucketNanos, err := roundNanos(new(big.Rat).Mul(amount, big.NewRat(1000, 1)))
-		if err != nil {
-			return Breakdown{}, err
-		}
-		breakdown.Buckets = append(breakdown.Buckets, BreakdownBucket{Kind: bucket.kind, Tokens: bucket.tokens, RatePer1M: bucket.rate, Nanos: bucketNanos})
+		pending = append(pending, pendingBucket{kind: bucket.kind, tokens: bucket.tokens, rate: bucket.rate, amount: amount})
 	}
 	modelMultiplier, err := exactDecimal(price.PriceMultiplier)
 	if err != nil {
@@ -211,6 +213,15 @@ func Quote(price ModelPrice, channelMultiplier float64, tokens Tokens, timestamp
 	breakdown.TotalNanos, err = roundNanos(total)
 	if err != nil {
 		return Breakdown{}, err
+	}
+	for _, bucket := range pending {
+		bucketNanos, bErr := roundNanos(new(big.Rat).Mul(bucket.amount, big.NewRat(1000, 1)))
+		if bErr != nil {
+			// TotalNanos already fit in int64 after applying multipliers < 1; display-only
+			// pre-multiplier bucket nanos saturate at math.MaxInt64 instead of failing the quote.
+			bucketNanos = math.MaxInt64
+		}
+		breakdown.Buckets = append(breakdown.Buckets, BreakdownBucket{Kind: bucket.kind, Tokens: bucket.tokens, RatePer1M: bucket.rate, Nanos: bucketNanos})
 	}
 	return breakdown, nil
 }
@@ -280,7 +291,7 @@ func CanonicalTiers(tiers []PriceTier) []PriceTier {
 	copy(sorted, tiers)
 	for i := range sorted {
 		sorted[i].ServiceTiers = canonicalServiceTiers(sorted[i].ServiceTiers)
-		sorted[i].Weekdays = canonicalWeekdays(sorted[i].Weekdays)
+		sorted[i].Weekdays = canonicalWeekdays(sorted[i].Weekdays, sorted[i].HasWindow())
 		sorted[i].HolidayCalendar = NormalizeHolidayCalendar(sorted[i].HolidayCalendar)
 		sorted[i].ExcludeDates = canonicalExcludeDates(sorted[i].ExcludeDates)
 	}

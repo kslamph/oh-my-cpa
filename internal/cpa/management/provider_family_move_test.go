@@ -12,6 +12,7 @@ import (
 )
 
 func TestMoveProviderFamilyKeepsUnrelatedStoredGroupsAndUsesOneGuardedWrite(t *testing.T) {
+	t.Parallel()
 	const sourceJSON = `[
 	 {"name":"hidden","base-url":"https://hidden.test","keys":[{"api-key":"unusable-key","operator-setting":true}]},
 	 {"name":"team","base-url":"https://relay.test","priority":3,"keys":[{"api-key":"first"},{"api-key":"moved","weight":2},{"api-key":"last"}]}
@@ -62,7 +63,7 @@ func TestMoveProviderFamilyKeepsUnrelatedStoredGroupsAndUsesOneGuardedWrite(t *t
 		t.Fatal(err)
 	}
 	client.WithConfigBackup(backup)
-	start, count, err := client.MoveProviderFamily(context.Background(), "claude", "codex", 1, func(source ProviderFamilyEntry) (ProviderFamilyEntry, error) {
+	start, count, err := client.MoveProviderFamily(context.Background(), "claude", "codex", 1, false, func(source ProviderFamilyEntry) (ProviderFamilyEntry, error) {
 		if source.Keys[0].APIKey != "moved" || source.Keys[0].AuthIndex != "move-index" || *source.Keys[0].Priority != 3 {
 			t.Error("wrong stored/runtime source identity")
 		}
@@ -88,13 +89,14 @@ func TestMoveProviderFamilyKeepsUnrelatedStoredGroupsAndUsesOneGuardedWrite(t *t
 }
 
 func TestMoveProviderFamilyRefusesAHiddenSourceDuplicate(t *testing.T) {
+	t.Parallel()
 	gateway := &groupsGateway{
 		family:  "claude",
 		stored:  `[{"name":"team","base-url":"https://relay.test","keys":[{"api-key":"duplicate"},{"api-key":"duplicate"}]}]`,
 		runtime: `{"claude-api-key":[{"api-key":"duplicate","base-url":"https://relay.test"}]}`,
 	}
 	client := newGroupsClient(t, gateway)
-	_, _, err := client.MoveProviderFamily(context.Background(), "claude", "codex", 0,
+	_, _, err := client.MoveProviderFamily(context.Background(), "claude", "codex", 0, false,
 		func(source ProviderFamilyEntry) (ProviderFamilyEntry, error) {
 			t.Fatal("ambiguous source reached conversion")
 			return source, nil
@@ -108,6 +110,7 @@ func TestMoveProviderFamilyRefusesAHiddenSourceDuplicate(t *testing.T) {
 }
 
 func TestMoveProviderFamilyBackupFailureAndRevisionConflict(t *testing.T) {
+	t.Parallel()
 	for _, failBackup := range []bool{true, false} {
 		t.Run(map[bool]string{true: "backup", false: "revision"}[failBackup], func(t *testing.T) {
 			writes := 0
@@ -140,7 +143,7 @@ func TestMoveProviderFamilyBackupFailureAndRevisionConflict(t *testing.T) {
 				t.Fatal(err)
 			}
 			client.WithConfigBackup(backup)
-			_, _, err = client.MoveProviderFamily(context.Background(), "claude", "codex", 0, func(source ProviderFamilyEntry) (ProviderFamilyEntry, error) {
+			_, _, err = client.MoveProviderFamily(context.Background(), "claude", "codex", 0, false, func(source ProviderFamilyEntry) (ProviderFamilyEntry, error) {
 				return ProviderFamilyEntry{Keys: []ConfigAPIKey{{APIKey: "new-key", BaseURL: "https://relay.test"}}}, nil
 			})
 			if failBackup {

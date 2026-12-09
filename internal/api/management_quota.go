@@ -16,6 +16,17 @@ import (
 	"github.com/oh-my-cpa/oh-my-cpa/internal/warmup"
 )
 
+// QuotaAutoPauseDTO describes an active OMC-managed proactive pause on a credential.
+type QuotaAutoPauseDTO struct {
+	IsActive         bool    `json:"is_active"`
+	ReasonWindow     string  `json:"reason_window,omitempty"`
+	UsedPercent      float64 `json:"used_percent"`
+	ThresholdPercent int     `json:"threshold_percent"`
+	PausedAtMS       int64   `json:"paused_at_ms"`
+	ResetAtMS        int64   `json:"reset_at_ms"`
+	RecoverAtMS      int64   `json:"recover_at_ms"`
+}
+
 // QuotaItemDTO keeps the legacy quota_exceeded/quota_reason fields alongside the
 // embedded normalized quota, so older clients still see the summary they expect.
 type QuotaItemDTO struct {
@@ -27,6 +38,7 @@ type QuotaItemDTO struct {
 	NextRecoverAtMS  *int64                                `json:"next_recover_at_ms,omitempty"`
 	NextRetryAfterMS *int64                                `json:"next_retry_after_ms,omitempty"`
 	LastRefresh      *QuotaRefreshAttemptDTO               `json:"last_refresh,omitempty"`
+	AutoPause        *QuotaAutoPauseDTO                    `json:"auto_pause,omitempty"`
 }
 
 func projectModelCooldowns(records []repository.ActiveCooldownRecord) []quota.ActiveCooldown {
@@ -158,6 +170,7 @@ type CredentialQuotaDetailResponseDTO struct {
 	History     []QuotaSnapshotDTO                    `json:"history"`
 	ModelQuotas map[string]managementQuotaObservation `json:"model_quotas"`
 	LastRefresh *QuotaRefreshAttemptDTO               `json:"last_refresh,omitempty"`
+	AutoPause   *QuotaAutoPauseDTO                    `json:"auto_pause,omitempty"`
 }
 
 // @Summary Get credential quota overview
@@ -444,7 +457,10 @@ func (h *Handler) refreshCredentialQuota(writer http.ResponseWriter, request *ht
 			return
 		}
 
-		_ = h.persistNormalizedQuotaSnapshot(ctx, refreshed)
+		_ = h.persistNormalizedQuotaSnapshotForFile(ctx, file, refreshed)
+		if !h.cfg.IsDemoMode && h.evaluateAutoPauseForReading(ctx, file, refreshed, "manual_refresh") {
+			refreshed.Disabled = true
+		}
 		h.attachQuotaCapacity(ctx, refreshed, h.now().UnixMilli())
 
 		outcome := "success"
@@ -512,7 +528,10 @@ func (h *Handler) refreshCredentialQuota(writer http.ResponseWriter, request *ht
 			prior := h.loadPriorNormalizedQuota(ctx, authIdx)
 			refreshed, rErr := h.refreshQuotaReading(ctx, svc, f, prior)
 			if rErr == nil && refreshed != nil {
-				_ = h.persistNormalizedQuotaSnapshot(ctx, refreshed)
+				_ = h.persistNormalizedQuotaSnapshotForFile(ctx, f, refreshed)
+				if !h.cfg.IsDemoMode && h.evaluateAutoPauseForReading(ctx, f, refreshed, "manual_refresh") {
+					refreshed.Disabled = true
+				}
 				readings <- refreshed
 			}
 		}(cleanIdx, file)
@@ -653,15 +672,7 @@ func normalizedQuotaFromSnapshot(authIndex string, snapshot repository.QuotaSnap
 	return q
 }
 
-func (h *Handler) persistNormalizedQuotaSnapshot(ctx context.Context, q *quota.NormalizedQuota) error {
-	if h.repo == nil || q == nil || q.Disabled {
-		return nil
-	}
-	// Only a usable reading becomes an observation: a failed or stale read leaves the last good
-	// one in place, and the attempt beside it carries the failure.
-	if isUsable, _ := quota.ReadOutcome(q, nil); !isUsable {
-		return nil
-	}
+func quotaSnapshotRecordOf(q *quota.NormalizedQuota) repository.QuotaSnapshotRecord {
 	windows := append([]quota.QuotaWindow(nil), q.Windows...)
 	for i := range windows {
 		window := &windows[i]
@@ -700,14 +711,13 @@ func (h *Handler) persistNormalizedQuotaSnapshot(ctx context.Context, q *quota.N
 			planJSON = string(b)
 		}
 	}
-
 	warmupJSON := ""
 	if q.WarmupEvidence != nil {
 		if raw, err := json.Marshal(q.WarmupEvidence); err == nil {
 			warmupJSON = string(raw)
 		}
 	}
-	return h.repo.SaveQuotaSnapshot(ctx, repository.QuotaSnapshotRecord{
+	return repository.QuotaSnapshotRecord{
 		WarmupJSON:       warmupJSON,
 		AuthIndex:        q.AuthIndex,
 		Provider:         q.Provider,
@@ -719,7 +729,57 @@ func (h *Handler) persistNormalizedQuotaSnapshot(ctx context.Context, q *quota.N
 		ResetCreditsJSON: creditsJSON,
 		ResetGrantsJSON:  grantsJSON,
 		ObservedAtMS:     q.ObservedAtMS,
-	})
+	}
+}
+
+func (h *Handler) persistNormalizedQuotaSnapshot(ctx context.Context, q *quota.NormalizedQuota) error {
+	if h.repo == nil || q == nil || q.Disabled {
+		return nil
+	}
+	// Only a usable reading becomes an observation: a failed or stale read leaves the last good
+	// one in place, and the attempt beside it carries the failure.
+	if isUsable, _ := quota.ReadOutcome(q, nil); !isUsable {
+		return nil
+	}
+	err := h.repo.SaveQuotaSnapshot(ctx, quotaSnapshotRecordOf(q))
+	if err == nil {
+		h.quotaAutoPause.recordAcceptedEvidence(q.AuthIndex, q.ObservedAtMS)
+	}
+	return err
+}
+
+func (h *Handler) persistNormalizedQuotaSnapshotForFile(ctx context.Context, file management.AuthFile, q *quota.NormalizedQuota) error {
+	if h.repo == nil || q == nil || q.Disabled {
+		return nil
+	}
+	if isUsable, _ := quota.ReadOutcome(q, nil); !isUsable {
+		return nil
+	}
+	rec := quotaSnapshotRecordOf(q)
+	rec.OwnerFingerprint = headerCredentialIdentity(file)
+	err := h.repo.SaveQuotaSnapshot(ctx, rec)
+	if err == nil {
+		h.quotaAutoPause.recordAcceptedEvidence(q.AuthIndex, q.ObservedAtMS)
+		h.quotaAutoPause.recordHeaderIdentity(file)
+	}
+	return err
+}
+
+func (h *Handler) persistNormalizedQuotaSnapshotIfLatestForFile(ctx context.Context, file management.AuthFile, q *quota.NormalizedQuota, expectedLatestID string) (bool, error) {
+	if h.repo == nil || q == nil || q.Disabled {
+		return false, nil
+	}
+	if isUsable, _ := quota.ReadOutcome(q, nil); !isUsable {
+		return false, nil
+	}
+	rec := quotaSnapshotRecordOf(q)
+	rec.OwnerFingerprint = headerCredentialIdentity(file)
+	saved, err := h.repo.SaveQuotaSnapshotIfLatest(ctx, rec, expectedLatestID)
+	if err == nil && saved {
+		h.quotaAutoPause.recordAcceptedEvidence(q.AuthIndex, q.ObservedAtMS)
+		h.quotaAutoPause.recordHeaderIdentity(file)
+	}
+	return saved, err
 }
 
 // planFromSnapshot rebuilds the full normalized plan (including subscription
@@ -1034,6 +1094,7 @@ func (h *Handler) getCredentialQuotaDetail(writer http.ResponseWriter, request *
 	if !normalized.Disabled && normalized.Provider == "claude" {
 		normalized.ResetGrantsError = h.quotaReadGates.claudeResetGrantsErrorForFile(*targetFile)
 	}
+	quota.RestorePluginQuotaAvailability(*targetFile, normalized.Windows, quotaSnapshotPlugins(ctx, client))
 	quota.EvaluateStatusAndRecommendation(&normalized, nowMS)
 	lastAttempts := h.lastQuotaAttempts(ctx, []string{authIndex})
 	attempt := quotaAttemptOf(lastAttempts[authIndex])
@@ -1041,9 +1102,13 @@ func (h *Handler) getCredentialQuotaDetail(writer http.ResponseWriter, request *
 	h.attachQuotaCapacity(ctx, &normalized, nowMS)
 
 	var history []repository.QuotaSnapshotRecord
+	var autoPause *QuotaAutoPauseDTO
 	if h.repo != nil {
 		if hist, err := h.repo.GetQuotaSnapshotHistory(ctx, authIndex, 20); err == nil {
 			history = hist
+		}
+		if rec, err := h.repo.GetQuotaAutoPause(ctx, authIndex); err == nil && rec != nil {
+			autoPause = projectQuotaAutoPauseDTO(*targetFile, *rec, true)
 		}
 	}
 
@@ -1052,6 +1117,7 @@ func (h *Handler) getCredentialQuotaDetail(writer http.ResponseWriter, request *
 		History:     projectQuotaSnapshotDTOs(history),
 		ModelQuotas: projectModelQuotas(targetFile.ModelQuotas),
 		LastRefresh: quotaAttemptDTO(attempt),
+		AutoPause:   autoPause,
 	}
 	writeJSON(writer, http.StatusOK, response)
 }
@@ -1060,6 +1126,13 @@ type quotaOverviewData struct {
 	Summary quota.QuotaOverviewSummary `json:"summary"`
 	Quotas  []QuotaItemDTO             `json:"quotas"`
 	Total   int                        `json:"total"`
+}
+
+func quotaSnapshotPlugins(ctx context.Context, client *management.Client) func() []management.PluginItem {
+	return sync.OnceValue(func() []management.PluginItem {
+		plugins, _ := client.Plugins(ctx)
+		return plugins
+	})
 }
 
 func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Client) (quotaOverviewData, error) {
@@ -1084,6 +1157,7 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 	var latestSnapshots map[string]repository.QuotaSnapshotRecord
 	var activeCooldowns map[string]repository.ActiveCooldownRecord
 	var modelCooldowns map[string][]repository.ActiveCooldownRecord
+	var activeAutoPauses map[string]repository.QuotaAutoPauseRecord
 
 	if h.repo != nil && len(authIndexes) > 0 {
 		// One alias read serves the whole fleet: it is what a stored cooldown spelling resolves to.
@@ -1098,6 +1172,9 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 		if cooldowns, err := h.repo.BatchModelCooldowns(ctx, authIndexes, nowMS, cooldownKeys); err == nil {
 			modelCooldowns = cooldowns
 		}
+		if pauses, err := h.repo.BatchActiveQuotaAutoPauses(ctx, authIndexes); err == nil {
+			activeAutoPauses = pauses
+		}
 	}
 	// Every row is read against the last attempt, because a reading alone cannot say whether the
 	// console's own refreshes are still working; see quota.ApplyReadingHealth.
@@ -1107,6 +1184,7 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 	var soonestRecoveryMS *int64
 
 	var healthyCount, warningCount, exhaustedCount, cooldownCount, attentionCount int
+	plugins := quotaSnapshotPlugins(ctx, client)
 
 	for _, authIndex := range authIndexes {
 		file := fileMap[authIndex]
@@ -1203,6 +1281,7 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 		if !normalized.Disabled && normalized.Provider == "claude" {
 			normalized.ResetGrantsError = h.quotaReadGates.claudeResetGrantsErrorForFile(file)
 		}
+		quota.RestorePluginQuotaAvailability(file, normalized.Windows, plugins)
 		quota.EvaluateStatusAndRecommendation(&normalized, nowMS)
 		attempt := quotaAttemptOf(lastAttempts[authIndex])
 		_, hasStoredReading := latestSnapshots[authIndex]
@@ -1236,11 +1315,13 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 			attentionCount++
 		}
 
+		pauseRec, hasPause := activeAutoPauses[authIndex]
 		dto := QuotaItemDTO{
 			NormalizedQuota: normalized,
 			Quota:           projectQuota(file.Quota),
 			ModelQuotas:     projectModelQuotas(file.ModelQuotas),
 			LastRefresh:     quotaAttemptDTO(attempt),
+			AutoPause:       projectQuotaAutoPauseDTO(file, pauseRec, hasPause),
 		}
 		if normalized.ActiveCooldown != nil && normalized.ActiveCooldown.IsActive {
 			dto.QuotaExceeded = true

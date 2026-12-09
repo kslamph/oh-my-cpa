@@ -56,7 +56,6 @@ func (h *Handler) SetPricing(manager PricingManager) {
 // The price book and the agent's pricing reads describe the same traffic windows.
 const (
 	pricingUsageWindow     = operations.PricingUsageWindow
-	pricingProfileWindow   = operations.PricingProfileWindow
 	pricingSuggestionLimit = 3
 )
 
@@ -103,6 +102,8 @@ type pricingModelPriceDTO struct {
 	Tiers            []pricingPriceTierDTO `json:"tiers"`
 	Source           string                `json:"source"`
 	UpstreamID       string                `json:"upstream_id"`
+	EndpointProvider string                `json:"endpoint_provider,omitempty"`
+	EndpointTag      string                `json:"endpoint_tag,omitempty"`
 	MatchKind        string                `json:"match_kind"`
 	Mode             string                `json:"mode,omitempty"`
 	SyncedAtMS       int64                 `json:"synced_at_ms"`
@@ -144,6 +145,8 @@ type pricingUpstreamModelDTO struct {
 	CompletionPer1M  float64               `json:"completion_price_per_1m"`
 	CacheReadPer1M   float64               `json:"cache_read_price_per_1m"`
 	CacheWritePer1M  float64               `json:"cache_write_price_per_1m"`
+	EndpointProvider string                `json:"endpoint_provider,omitempty"`
+	EndpointTag      string                `json:"endpoint_tag,omitempty"`
 	Tiers            []pricingPriceTierDTO `json:"tiers"`
 }
 
@@ -158,6 +161,8 @@ func projectPricingUpstreamModel(model pricing.UpstreamModel) pricingUpstreamMod
 		CompletionPer1M:  model.CompletionPer1M,
 		CacheReadPer1M:   model.CacheReadPer1M,
 		CacheWritePer1M:  model.CacheWritePer1M,
+		EndpointProvider: model.EndpointProvider,
+		EndpointTag:      model.EndpointTag,
 		Tiers:            projectPricingTiers(model.Tiers),
 	}
 }
@@ -188,7 +193,9 @@ func projectPricingModel(row pricing.ModelPrice) pricingModelPriceDTO {
 	return pricingModelPriceDTO{
 		Model: row.Model, Channel: row.Channel, PromptPricePer1M: row.PromptPricePer1M, CompletionPer1M: row.CompletionPer1M,
 		CacheReadPer1M: row.CacheReadPer1M, CacheWritePer1M: row.CacheWritePer1M, PriceMultiplier: row.PriceMultiplier,
-		Tiers: projectPricingTiers(row.Tiers), Source: row.Source, UpstreamID: row.UpstreamID, MatchKind: row.MatchKind, Mode: row.Mode,
+		Tiers: projectPricingTiers(row.Tiers), Source: row.Source, UpstreamID: row.UpstreamID,
+		EndpointProvider: row.EndpointProvider, EndpointTag: row.EndpointTag,
+		MatchKind: row.MatchKind, Mode: row.Mode,
 		SyncedAtMS: row.SyncedAtMS, UpdatedAtMS: row.UpdatedAtMS,
 	}
 }
@@ -199,6 +206,10 @@ type pricingModelDTO struct {
 	// Candidate is an OpenRouter model a custom or linked price could follow
 	// that the operator has not seen yet.
 	Candidate *pricingCandidateDTO `json:"candidate,omitempty"`
+	// PinUnverified marks a linked price that only name resemblance connects to its
+	// pin: no configured name of the model resolves in the catalog, so nothing
+	// confirms the link.
+	PinUnverified bool `json:"pin_unverified,omitempty"`
 }
 
 // History omits current-row bookkeeping, preserving its existing wire format.
@@ -301,7 +312,6 @@ type PricingModelDetailResponseDTO struct {
 	Automatic   *PricingAutomaticMatchDTO `json:"automatic"`
 	Candidate   *pricingCandidateDTO      `json:"candidate"`
 	Versions    []pricingPriceVersionDTO  `json:"versions"`
-	Profile     repository.TokenProfile   `json:"profile"`
 	Channel     string                    `json:"channel,omitempty"`
 	IsInherited *bool                     `json:"is_inherited,omitempty"`
 }
@@ -432,9 +442,25 @@ func (h *Handler) listPricing(writer http.ResponseWriter, request *http.Request)
 		slog.Warn("pricing candidates unavailable", "error", err)
 		partial, candidates = append(partial, "candidates"), nil
 	}
+	// Whether a pin rests on a name OpenRouter does not publish is advice beside
+	// the book too, and degrades the same way.
+	unverifiedPins := map[string]bool{}
+	if verifier, ok := h.pricing.(interface {
+		UnverifiedPins(context.Context, []pricing.ModelPrice) (map[string]bool, error)
+	}); ok {
+		if read, err := verifier.UnverifiedPins(ctx, rows); err != nil {
+			slog.Warn("pricing pin verification unavailable", "error", err)
+			partial = append(partial, "pins")
+		} else if read != nil {
+			unverifiedPins = read
+		}
+	}
 	models := make([]pricingModelDTO, 0, len(rows))
 	for _, row := range rows {
-		dto := pricingModelDTO{pricingModelPriceDTO: projectPricingModel(row), Usage: projectPricingUsage(modelUsage[row.Model])}
+		dto := pricingModelDTO{
+			pricingModelPriceDTO: projectPricingModel(row), Usage: projectPricingUsage(modelUsage[row.Model]),
+			PinUnverified: unverifiedPins[row.Model],
+		}
 		if candidate, ok := candidates[row.Model]; ok {
 			projected := projectPricingCandidate(candidate)
 			dto.Candidate = &projected
@@ -646,7 +672,7 @@ func (h *Handler) getPricingCatalog(writer http.ResponseWriter, request *http.Re
 // what a typical recent request looks like, and adoptable candidates.
 //
 // @Summary Get pricing details for a model
-// @Description Return current price, version history, token usage profile, and automatic match for a model.
+// @Description Return current price, version history, and automatic match for a model.
 // @Tags Pricing
 // @Produce json
 // @Security CookieAuth
@@ -741,7 +767,7 @@ func (h *Handler) getPricingModel(writer http.ResponseWriter, request *http.Requ
 	response := PricingModelDetailResponseDTO{
 		Model: model, Price: price, Suggestions: projectPricingUpstreamModels(suggestions), Automatic: automatic,
 		Candidate: candidate,
-		Versions:  []pricingPriceVersionDTO{}, Profile: repository.TokenProfile{},
+		Versions:  []pricingPriceVersionDTO{},
 	}
 	if channel != "" {
 		response.Channel = channel
@@ -761,9 +787,6 @@ func (h *Handler) getPricingModel(writer http.ResponseWriter, request *http.Requ
 				}
 			}
 			response.Versions = projected
-		}
-		if profile, err := h.repo.QueryModelTokenProfile(ctx, model, h.now().Add(-pricingProfileWindow).UnixMilli()); err == nil {
-			response.Profile = profile
 		}
 	}
 	writeJSON(writer, http.StatusOK, response)
@@ -865,8 +888,17 @@ func (h *Handler) updatePricingModel(writer http.ResponseWriter, request *http.R
 		writeError(writer, http.StatusBadRequest, "price_multiplier must be a positive number")
 		return
 	}
+	if err := h.recordAudit(request, "pricing.model.update", "pricing", model, "attempt", map[string]any{
+		"mode": change.Mode, "channel": change.Channel,
+	}); err != nil {
+		writeInternalError(writer, err)
+		return
+	}
 	row, err := h.pricing.SetModelMode(request.Context(), change)
 	if err != nil {
+		_ = h.recordAudit(request, "pricing.model.update", "pricing", model, "failure", map[string]any{
+			"mode": change.Mode, "channel": change.Channel,
+		})
 		pricingErrorResponse(writer, err)
 		return
 	}
@@ -1014,6 +1046,12 @@ func (h *Handler) deletePricingModel(writer http.ResponseWriter, request *http.R
 		return
 	}
 	channel := strings.TrimSpace(request.URL.Query().Get("channel"))
+	if err := h.recordAudit(request, "pricing.model.delete", "pricing", model, "attempt", map[string]any{
+		"channel": channel,
+	}); err != nil {
+		writeInternalError(writer, err)
+		return
+	}
 	var deleted bool
 	var err error
 	if channel == "" {
@@ -1022,6 +1060,9 @@ func (h *Handler) deletePricingModel(writer http.ResponseWriter, request *http.R
 		deleted, err = h.pricing.DeleteChannelPrice(request.Context(), channel, model)
 	}
 	if err != nil {
+		_ = h.recordAudit(request, "pricing.model.delete", "pricing", model, "failure", map[string]any{
+			"channel": channel,
+		})
 		writeInternalError(writer, err)
 		return
 	}
@@ -1069,8 +1110,17 @@ func (h *Handler) updatePricingChannel(writer http.ResponseWriter, request *http
 	if err := decodeManagementJSON(writer, request, 4*1024, &body); err != nil {
 		return
 	}
+	if err := h.recordAudit(request, "pricing.channel.update", "pricing", channel, "attempt", map[string]any{
+		"multiplier": body.Multiplier,
+	}); err != nil {
+		writeInternalError(writer, err)
+		return
+	}
 	saved, err := h.pricing.SetChannel(request.Context(), pricing.ChannelMultiplier{Channel: channel, Multiplier: body.Multiplier, Note: body.Note})
 	if err != nil {
+		_ = h.recordAudit(request, "pricing.channel.update", "pricing", channel, "failure", map[string]any{
+			"multiplier": body.Multiplier,
+		})
 		writeErrorWithDetails(writer, http.StatusBadRequest, "invalid channel multiplier", []string{err.Error()})
 		return
 	}
@@ -1105,8 +1155,13 @@ func (h *Handler) deletePricingChannel(writer http.ResponseWriter, request *http
 		writeError(writer, http.StatusBadRequest, "channel path parameter is required")
 		return
 	}
+	if err := h.recordAudit(request, "pricing.channel.delete", "pricing", channel, "attempt", nil); err != nil {
+		writeInternalError(writer, err)
+		return
+	}
 	deleted, err := h.pricing.DeleteChannel(request.Context(), channel)
 	if err != nil {
+		_ = h.recordAudit(request, "pricing.channel.delete", "pricing", channel, "failure", nil)
 		writeInternalError(writer, err)
 		return
 	}

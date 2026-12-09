@@ -34,11 +34,12 @@ They pair with our CPA fork (`~/goproj/CLIProxyAPI`, branch `custom`).
   for a few milliseconds a freshly renamed or created restricted key is unrestricted, and if the
   second request fails CPA reports a partial apply (the UI shows the error and the row can be
   saved again).
-- Web: `web/src/pages/ApiKeysPage.tsx` (two textareas, one pattern per line),
-  `components/keys/ApiKeysList.tsx` (Model access column), `api/client.ts`, i18n `keys.access_*`.
+- Web: `apps/web/src/features/keys/ApiKeysPage.tsx` (two textareas, one pattern per line),
+  `apps/web/src/features/keys/components/ApiKeysList.tsx` (Model access column),
+  `apps/web/src/shared/api/client.ts`, i18n `keys.access_*`.
 - Tests: `internal/api/management_client_keys_access_test.go`,
   `internal/cpa/management/client_quota_observation_test.go`,
-  `web/tests/api-keys-model-access.component.test.tsx`.
+  `apps/web/tests/api-keys-model-access.component.test.tsx`.
 - Conflict hotspots: `management_client_keys.go`, `state_coordinator.go` (`projectedConfigState`
   clone/rebase), `ApiKeysPage.tsx`.
 - Drop when: upstream OMC ships a per-key model ACL editor.
@@ -58,10 +59,10 @@ They pair with our CPA fork (`~/goproj/CLIProxyAPI`, branch `custom`).
 - `parsePluginQuotaPlan` reads `reset_cards_five_hour`, `reset_cards_week` and
   `reset_card:<five_hour|week>:<id>` (value = expiry epoch ms) from a plugin's summary into
   `plan.reset_cards`, and keeps them out of the 8-slot metric list.
-- Web: `QuotaResetCards.tsx` draws one card per kind with the plugin's count and each card's expiry.
+- Web: `apps/web/src/features/quota/QuotaResetCards.tsx` draws one card per kind with the plugin's count and each card's expiry.
 - **Not ported:** the CPAM "Reset quota" action (spends a card through CPA
   `POST /plugins/:id/quota/reset`). It was never exercised live in CPAM either; decide before adding.
-- Tests: golden `internal/quota/testdata/golden/plugin/reset-cards.*`, `web/tests/credential-quota.component.test.tsx`.
+- Tests: golden `internal/quota/testdata/golden/plugin/reset-cards.*`, `apps/web/tests/credential-quota.component.test.tsx`.
 
 ## O4 - CPAM history import tool (`local-only`, one-off)
 - `cmd/omc-import-cpam`: replays CPA-Manager-Plus's `usage_events` into OMC's usage inbox so OMC's
@@ -88,15 +89,20 @@ They pair with our CPA fork (`~/goproj/CLIProxyAPI`, branch `custom`).
 retagged v0.3.21 (3 days after release) so the module no longer matches `go.sum`. Verified
 against sum.golang.org. Drop when upstream OMC's own go.sum moves past v0.3.21.
 
-## O7 - layered live routing graph (`local-only`)
-- The Dashboard groups live routing as client → requested model → provider. Keep the shared event derivation, graph, skeleton and labels together. Verify the graph and its logic tests when upstream changes Dashboard layout, usage events or translations.
-
 ## O8 - exclude HTTP 499 client aborts from provider health (`local-only`)
-- Migration `072_usage_facts_client_aborts.sql` adds `client_aborts` to `usage_facts_15m`, `usage_facts_daily` and `usage_facts_local_daily` (no historical backfill; old rows default to `0`).
+- Migration `082_usage_facts_client_aborts.sql` is comment-only; the Go hook `migrationHook(82)` (`internal/repository/migration_usage_facts_client_aborts.go`) adds `client_aborts` to `usage_facts_15m`, `usage_facts_daily` and `usage_facts_local_daily` only when `pragma table_info` does not list it (no historical backfill; old rows default to `0`). It was the fork's migration 072 until upstream v0.4.19 took 072 for `usage_ranking`; the fork's production database recorded the old 072, so the column already exists there. The facts column order is `peak_tps_milli, client_aborts` (upstream's 075 first).
+- **Mandatory production pre-step (once, before the first start of a build that contains 082):** with OMC stopped and after the runbook backup, run `DELETE FROM schema_migrations WHERE version = 72;` against the production SQLite database. The recorded 72 is the fork's old migration; left in place, the runner treats upstream's `072_usage_ranking` as already applied and fails at 073 (`usage_ranking_github_avatar`, no table). The failure is atomic (each migration is one transaction), so skipping the pre-step leaves the database unchanged and only costs a restart; with it, upstream 072-081 apply and 082 finds the columns present and does nothing, keeping every existing `client_aborts` value. Never do this on a database that has not recorded the fork's 072.
 - `internal/repository/usage_facts.go` counts `failed = 1 AND fail_status_code = 499` into `client_aborts`; `QueryUsageProviderBuckets` exposes it on `UsageProviderBucketRow`; `foldProviderTraffic` (`internal/api/management_dashboard_providers.go`) subtracts `ClientAborts` from both `total` and `failure` so `GET /api/v1/management/dashboard/providers` (both the Dashboard Providers panel and Providers page `TrafficCell`) ignores client-initiated aborts without affecting Usage Events, Trends, or Dashboard KPI totals.
-- Tests: `TestUsageFactsTrackClientAborts` (`internal/repository/usage_facts_test.go`), `TestFoldProviderTrafficExcludesClientAborts` and `TestDashboardProvidersExcludesClientAbortsHTTP` (`internal/api/management_dashboard_providers_test.go`).
+- Tests: `TestUsageFactsTrackClientAborts` (`internal/repository/usage_facts_test.go`), `TestMigration082*` (`internal/repository/migration_usage_facts_client_aborts_test.go`: fresh database, production state with and without the pre-step), `TestFoldProviderTrafficExcludesClientAborts` and `TestDashboardProvidersExcludesClientAbortsHTTP` (`internal/api/management_dashboard_providers_test.go`).
 
-## Retired (upstreamed in v0.4.18)
+## Retired
+- O7 layered live routing graph (retired at the v0.4.26 sync): upstream PR `WizisCool/oh-my-cpa#814`
+  (`4897c40d`) ships its own live routing graph in the Dashboard (`apps/web/src/features/dashboard/components/routing/`).
+  Take upstream's; do not re-apply the fork's `RoutingMap` / `usageRouting` files. Upstream caps the
+  topology at `MAX_ROUTING_ROWS = 4` rows per column (`routingLayout.ts`); the fork showed up to ten
+  (fork fix `b2087773`), and that is not carried.
+
+### Upstreamed in v0.4.18
 - The caller's address instead of the tunnel connector: upstream PR `WizisCool/oh-my-cpa#800` (merged
   2026-11-29) lands the same ingestion path plus `security.NormalizeClientIP` and a
   `MaxForwardedForHops` fallback for a truncated chain. Take upstream's version; do not re-apply the
@@ -124,13 +130,23 @@ against sum.golang.org. Drop when upstream OMC's own go.sum moves past v0.3.21.
 ## Release build (static, pure Go; the web bundle is embedded)
 ```bash
 pnpm install --frozen-lockfile
-pnpm build   # builds the web bundle and syncs it into internal/web/dist (scripts/sync-web-dist.mjs)
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+pnpm build   # builds apps/web and syncs it into internal/web/dist (scripts/build/sync-web-dist.mjs)
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -tags timetzdata \
   -ldflags "-s -w -X github.com/oh-my-cpa/oh-my-cpa/internal/config.BuildVersion=${VERSION:?set the reviewed fork version} \
   -X github.com/oh-my-cpa/oh-my-cpa/internal/config.BuildCommit=$(git rev-parse --short=12 HEAD) \
   -X github.com/oh-my-cpa/oh-my-cpa/internal/config.BuiltAt=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   -o bin/oh-my-cpa ./cmd/oh-my-cpa
 ```
+The flags mirror upstream's `scripts/release/native-release.mjs` (`createNativePlan`), narrowed to the one target.
 
 ## Deploy
-Production is LXC 115. The OMC-only deployment runbook is `~/devops/docs/runbooks/omcpa-deploy.md`; it owns host preflight, backup, migration rehearsal, health checks and rollback. The separate CPA deploy runbook is for gateway changes. OMC and CPAM must never consume the same CPA usage queue concurrently.
+Production is LXC 115 (`cpa-lxc`), reached with `ssh cpa-lxc` from the owner workstation (SSH alias for `root@10.10.90.15` via `ProxyJump cloudai`; the older `10.10.60.12` address is retired since the 2026-12-07 bridge migration). The OMC-only deployment runbook is `~/devops/docs/runbooks/omcpa-deploy.md`; it owns host preflight, backup, migration rehearsal, health checks and rollback. The separate CPA deploy runbook is for gateway changes. OMC and CPAM must never consume the same CPA usage queue concurrently. Compose and native deployment files now live in `deploy/compose` and `deploy/native`.
+
+The first deploy of a build that contains migration 082 (v0.4.26 and later) needs the O8 pre-step (`DELETE FROM schema_migrations WHERE version = 72;` with OMC stopped, after the backup).
+
+## v0.4.26 sync state (branch `sync/v0.4.26`)
+- Merged upstream `v0.4.26` (`1a53ab49`) into the v0.4.18 production base `2ed71486`. Upstream moved `web/` to `apps/web/` (`features/` and `shared/`) and `deploy/` into `deploy/compose` and `deploy/native`; nothing remains under top-level `web/`.
+- Conflicts: O7 dropped (took upstream's `RoutingPanel`, `routingPackets` and the five `usageEvents.ts`; accepted deletion of the fork's `web/` routing files; `SignInStage` taken from upstream, with the fork's now-unused `auth.stage.*` catalog keys removed); `ApiKeysPage.tsx` and `QuotaResetCards.tsx` keep the fork hunks on upstream's new code; `plugin.go` imports both `slices` and `sort`; `usage_facts.go` keeps both `peak_tps_milli` and `client_aborts`; `migration_test.go` takes upstream's pre-070 seeding; `docs/openapi/swagger.json` regenerated.
+- O8 migration renumbered 072 -> 082 (see O8; the production pre-step is mandatory).
+- Re-check when dropping: O1, O2, O3, O4, O5 and O8 are still absent upstream; the enterprise-certificate-proxy v0.3.22 pin is still needed (upstream still has v0.3.21).
+- The deploy branch `feat/api-key-model-access` still lags at v0.4.16 (`9ce31fff`) and was not moved.

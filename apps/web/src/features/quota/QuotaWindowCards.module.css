@@ -1,0 +1,216 @@
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.group-name {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+/* Two limits to a line on a Drawer, one on a phone: each is a card of its own, so where one
+   limit ends and the next begins is never a question. The track floor is half the row, so a wide
+   Drawer never opens an empty third track beside two cards. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(220px, calc((100% - 8px) / 2))), 1fr));
+  gap: 8px;
+}
+
+.card {
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+
+button.card {
+  cursor: pointer;
+  transition: box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+button.card:hover {
+  box-shadow: var(--shadow-raised);
+}
+
+button.card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.head,
+.foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.value {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.value b {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-title);
+  font-weight: 500;
+  line-height: var(--leading-tight);
+}
+
+.description {
+  overflow: hidden;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.foot {
+  font-size: var(--text-caption);
+}
+
+.estimate {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.estimate b {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.reset {
+  flex: none;
+  color: var(--meta);
+  white-space: nowrap;
+}
+
+.value-prefix {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.detail {
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A provider's own sentence about a grant: quiet, two lines at most, the rest in its title. */
+.note {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--meta);
+  font-size: var(--text-caption);
+  line-height: var(--leading-normal);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* A grant's name is the provider's sentence: it wraps to two lines rather than losing its end. */
+.grant-name {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  line-height: var(--leading-normal);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Codex reset credits keep the quota windows' flat card rhythm: one quiet header line holding the
+   count and the action, then the credits as peer cards in the same grid. */
+.reset-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-block-size: 28px;
+}
+
+.reset-bar-info {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.reset-bar-meta {
+  font-size: var(--text-caption);
+  color: var(--muted);
+}
+
+.reset-bar-meta b {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+/* A credit card only reads: the drawer is for looking, and spending waits for the dialog. */
+.credit-card {
+  gap: 4px;
+}
+
+.credit-label {
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+}
+
+.credit-primary {
+  min-width: 0;
+  color: var(--fg);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.credit-primary[data-expired='true'] {
+  color: var(--danger);
+}
+
+.credit-date {
+  color: var(--meta);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-caption);
+  white-space: nowrap;
+}

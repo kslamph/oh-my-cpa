@@ -1,10 +1,10 @@
 <div align="center">
 
 <a href="#gh-light-mode-only">
-  <img src="web/src/assets/brand/omc-wordmark-light.svg#gh-light-mode-only" alt="Oh-My-CPA" width="340">
+  <img src="apps/web/src/shared/assets/brand/omc-wordmark-light.svg#gh-light-mode-only" alt="Oh-My-CPA" width="340">
 </a>
 <a href="#gh-dark-mode-only">
-  <img src="web/src/assets/brand/omc-wordmark-dark.svg#gh-dark-mode-only" alt="Oh-My-CPA" width="340">
+  <img src="apps/web/src/shared/assets/brand/omc-wordmark-dark.svg#gh-dark-mode-only" alt="Oh-My-CPA" width="340">
 </a>
 
 ### Centralize APIs, OAuth and routing, observe requests, quota and cost
@@ -22,7 +22,7 @@ Management · Routing · Observability · Agent & MCP
 
 <br />
 
-**[Live Demo](https://omc-demo.junze.dev)** ·
+**[Live Demo](https://omc.junze.dev/demo/)** ·
 **[Documentation](https://omc.junze.dev/docs/)** ·
 **[API Reference](https://omc.junze.dev/api-reference/)** ·
 [Quick Start](#quick-start) ·
@@ -31,7 +31,7 @@ Management · Routing · Observability · Agent & MCP
 
 <br />
 
-<a href="https://omc-demo.junze.dev">
+<a href="https://omc.junze.dev/demo/">
   <img src="docs/images/readme/hero-split.en.webp" alt="The Oh My CPA dashboard, half in the light theme and half in the dark theme" width="100%">
 </a>
 
@@ -39,51 +39,72 @@ Management · Routing · Observability · Agent & MCP
 
 **Oh My CPA** (OMC) is a self-hosted web console and observability layer for
 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) **v8+**, built on `shadcn/ui`
-with desktop and mobile layouts. OMC centralizes providers, OAuth accounts, visual
+with desktop and mobile layouts. OMC centralizes API connections, OAuth accounts, visual
 routing, a plugin ecosystem, live request records, OpenRouter-backed pricing analytics,
 quota window warmup, and built-in Agent/MCP workflows—protected by AES-GCM encryption,
 audit logging, and automatic pre-write configuration backups.
 
 > [!TIP]
-> Explore the **[Live Demo](https://omc-demo.junze.dev)**, browse the **[Documentation Site](https://omc.junze.dev/docs/)**, or inspect the **[API Reference](https://omc.junze.dev/api-reference/)**.
+> Explore the **[Live Demo](https://omc.junze.dev/demo/)**, browse the **[Documentation Site](https://omc.junze.dev/docs/)**, or inspect the **[API Reference](https://omc.junze.dev/api-reference/)**.
 
 ## Highlights
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/images/readme/usage-events.en.webp" alt="Request records with latency, tokens and cost per request">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/usage-events.narrow.en.webp">
+  <img src="docs/images/readme/usage-events.en.webp" alt="Request records with latency, tokens and cost per request">
+</picture>
 <p align="center"><b>Request records</b><br />Filter every attempt by model, provider, key, status, and cost</p>
 </td>
 <td width="50%" valign="top">
-<img src="docs/images/readme/pricing.en.webp" alt="Model pricing list with match filters, channel filter and 30-day spend per model">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/pricing.narrow.en.webp">
+  <img src="docs/images/readme/pricing.en.webp" alt="Model pricing list with match filters, channel filter and 30-day spend per model">
+</picture>
 <p align="center"><b>Model pricing</b><br />OpenRouter price book matching, channel multipliers, and custom tiers</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/images/readme/insights.en.webp" alt="Insights: multi-dimensional usage comparison and trend analytics">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/insights.narrow.en.webp">
+  <img src="docs/images/readme/insights.en.webp" alt="Insights: multi-dimensional usage comparison and trend analytics">
+</picture>
 <p align="center"><b>Insights</b><br />Compare usage across keys, models, and providers with traffic flows</p>
 </td>
 <td width="50%" valign="top">
-<img src="docs/images/readme/agent.en.webp" alt="Agent: built-in conversational assistant with interactive management">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/agent.narrow.en.webp">
+  <img src="docs/images/readme/agent.en.webp" alt="Agent: built-in conversational assistant with interactive management">
+</picture>
 <p align="center"><b>Agent &amp; MCP</b><br />Query usage and operate the console with human-approved capabilities</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/images/readme/oauth-management.en.webp" alt="OAuth credentials with their state and quota">
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/oauth-management.narrow.en.webp">
+  <img src="docs/images/readme/oauth-management.en.webp" alt="OAuth credentials with their state and quota">
+</picture>
 <p align="center"><b>OAuth &amp; quota warmup</b><br />Sign in, track window capacity, and schedule quota window warmups</p>
 </td>
 <td width="50%" valign="top">
-<img src="docs/images/readme/ai-providers.en.webp" alt="AI provider list with enable switches and traffic">
-<p align="center"><b>AI providers</b><br />Endpoints, models, priority, and gateway-enforced enable switches</p>
+<picture>
+  <source media="(max-width: 480px)" srcset="docs/images/readme/api-connections.narrow.en.webp">
+  <img src="docs/images/readme/api-connections.en.webp" alt="API Connections list with enable switches and traffic">
+</picture>
+<p align="center"><b>API Connections</b><br />Upstream endpoints, protocols, models, optional keys for compatible endpoints, priority, and enable switches</p>
 </td>
 </tr>
 </table>
 
 <div align="center">
-  <img src="docs/images/readme/mobile.en.webp" alt="The dashboard, request records and OAuth management on a phone" width="88%">
+  <picture>
+    <source media="(max-width: 480px)" srcset="docs/images/readme/mobile.narrow.en.webp">
+    <img src="docs/images/readme/mobile.en.webp" alt="The console's phone layout on a phone-sized screen" width="88%">
+  </picture>
   <p><b>Desktop &amp; mobile</b><br />Responsive operator layouts across every console route</p>
 </div>
 
@@ -126,7 +147,7 @@ or configure ports, reverse proxies, and host mounts in the **[Installation Guid
 
 ## Features
 
-- **Gateway & Routing**: Manage Codex, Claude, Gemini, Meta Muse, xAI, Vertex AI, DeepSeek, and OpenAI-compatible providers, client API keys, OAuth accounts with quota capacity & window warmup, visual routing tiers, Model Playground, and the [OMC Community plugin registry](https://github.com/omc-community/omc-plugins).
+- **Gateway & Routing**: Manage API connections for Codex, Claude, Gemini, Meta Muse, xAI, Vertex AI, DeepSeek, and OpenAI-compatible endpoints, plus client API keys, OAuth accounts with quota capacity & window warmup, visual routing tiers, Model Playground, and the [OMC-Community plugin registry](https://github.com/omc-community/omc-plugins).
 - **Observability & Pricing**: Live SSE request streaming and routing map, permanent usage facts, multi-period Insights, OpenRouter price matching with time/tier/channel multipliers, 11 display currencies, and full audit trails.
 - **Configuration & Security**: Dual-mode form/Monaco YAML config editor with pre-write encrypted backups, AES-GCM secret storage, custom palettes & fonts, and safe Agent/MCP capability approvals.
 

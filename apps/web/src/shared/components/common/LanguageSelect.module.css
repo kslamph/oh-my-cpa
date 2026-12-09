@@ -1,0 +1,28 @@
+.language-select {
+  width: 240px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.is-block {
+  width: 100%;
+}
+
+.language-popup {
+  min-width: 260px;
+  max-width: min(360px, calc(100vw - 24px));
+}
+
+.language-selected {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .language-select {
+    width: 100%;
+  }
+}

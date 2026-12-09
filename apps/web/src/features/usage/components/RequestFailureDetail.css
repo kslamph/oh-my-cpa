@@ -1,0 +1,36 @@
+.request-failure-detail header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+}
+.request-failure-detail p {
+  margin: 8px 0 0;
+  font-size: var(--text-caption);
+  color: var(--fg-2);
+}
+.request-failure-detail .req-overview-error-status {
+  font-size: var(--text-caption);
+  font-weight: 400;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+}
+.request-failure-detail .req-overview-error-body {
+  border: 0;
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  font-size: var(--text-caption);
+  font-family: var(--font-mono);
+  background: var(--bg);
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-lg);
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}

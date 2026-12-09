@@ -24,6 +24,7 @@ func readingWithReset(observedAtMS int64, resetAtMS int64) *NormalizedQuota {
 }
 
 func TestReadOutcomeClassifiesWhatAReadProduced(t *testing.T) {
+	t.Parallel()
 	transport := errors.New("dial tcp: connection refused")
 	if isUsable, reason := ReadOutcome(nil, transport); isUsable || reason == "" {
 		t.Fatalf("transport failure = %v %q, want unusable with a reason", isUsable, reason)
@@ -40,6 +41,7 @@ func TestReadOutcomeClassifiesWhatAReadProduced(t *testing.T) {
 }
 
 func TestApplyReadingHealthAuthFailureOutranksTheReading(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UnixMilli()
 	q := readingWithReset(now-hourMS, now+4*hourMS)
 	attempt := &ReadAttempt{AttemptedAtMS: now, IsFailed: true, Failure: "HTTP 401: token expired"}
@@ -63,6 +65,7 @@ func TestApplyReadingHealthAuthFailureOutranksTheReading(t *testing.T) {
 }
 
 func TestApplyReadingHealthTransientFailureKeepsTheOldNumbers(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UnixMilli()
 	q := readingWithReset(now-hourMS, now+4*hourMS)
 	attempt := &ReadAttempt{AttemptedAtMS: now, IsFailed: true, Failure: "HTTP 500: upstream timeout"}
@@ -81,6 +84,7 @@ func TestApplyReadingHealthTransientFailureKeepsTheOldNumbers(t *testing.T) {
 }
 
 func TestApplyReadingHealthIgnoresAnAttemptOlderThanTheReading(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UnixMilli()
 	q := readingWithReset(now-minuteMS, now+4*hourMS)
 	attempt := &ReadAttempt{AttemptedAtMS: now - hourMS, IsFailed: true, Failure: "HTTP 401: token expired"}
@@ -96,6 +100,7 @@ func TestApplyReadingHealthIgnoresAnAttemptOlderThanTheReading(t *testing.T) {
 }
 
 func TestApplyReadingHealthLeavesCooldownAndDisabledAlone(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UnixMilli()
 	attempt := &ReadAttempt{AttemptedAtMS: now, IsFailed: true, Failure: "HTTP 401: token expired"}
 
@@ -117,6 +122,7 @@ func TestApplyReadingHealthLeavesCooldownAndDisabledAlone(t *testing.T) {
 }
 
 func TestApplyReadingHealthFlagsAReadingThatOutlivedItsReset(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UnixMilli()
 	reset := now - 2*hourMS
 	q := readingWithReset(now-3*hourMS, reset)
@@ -135,6 +141,7 @@ func TestApplyReadingHealthFlagsAReadingThatOutlivedItsReset(t *testing.T) {
 }
 
 func TestApplyReadingHealthDoesNotFlagAFreshReadingOfAnEndedCycle(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UnixMilli()
 	// Upstream still serves the cycle that ended a minute ago; a read taken now describes it
 	// accurately, and flagging it would flicker the console at every rollover.
@@ -148,6 +155,7 @@ func TestApplyReadingHealthDoesNotFlagAFreshReadingOfAnEndedCycle(t *testing.T) 
 }
 
 func TestApplyReadingHealthReportsAFailedFirstRead(t *testing.T) {
+	t.Parallel()
 	// The console has never read this credential, so the caller has no observation to present and
 	// stamps the row with the request's own instant. The attempt is still the newest fact there is.
 	now := time.Now().UnixMilli()
@@ -167,6 +175,7 @@ func TestApplyReadingHealthReportsAFailedFirstRead(t *testing.T) {
 }
 
 func TestApplyReadingHealthDoesNotCallAnUnreadCredentialStale(t *testing.T) {
+	t.Parallel()
 	// "Stale" says a snapshot on screen has outlived its boundary. With no snapshot there is
 	// nothing to call out of date, so a retryable failure is an error with a refresh hint.
 	now := time.Now().UnixMilli()
@@ -183,6 +192,7 @@ func TestApplyReadingHealthDoesNotCallAnUnreadCredentialStale(t *testing.T) {
 }
 
 func TestApplyReadingHealthKeepsAFailedAttemptOlderThanItsReadingIgnored(t *testing.T) {
+	t.Parallel()
 	// A stored observation newer than the recorded attempt is the console's current answer, even
 	// when the attempt beside it failed: the write that would have been newer already happened.
 	now := time.Now().UnixMilli()
@@ -194,6 +204,7 @@ func TestApplyReadingHealthKeepsAFailedAttemptOlderThanItsReadingIgnored(t *test
 }
 
 func TestApplyReadingHealthDoesNotOverrideExhaustionWithAge(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UnixMilli()
 	q := readingWithReset(now-3*hourMS, now-2*hourMS)
 	q.Status = "exhausted"
@@ -207,6 +218,7 @@ func TestApplyReadingHealthDoesNotOverrideExhaustionWithAge(t *testing.T) {
 }
 
 func TestHasRestoredCapacityNeedsAFreshReadWithRoomStatedInEveryWindow(t *testing.T) {
+	t.Parallel()
 	startedAtMS := time.Now().UnixMilli()
 	if !HasRestoredCapacity(readingWithReset(startedAtMS, startedAtMS+60*minuteMS), startedAtMS) {
 		t.Fatal("a fresh read with room left is restored capacity")
@@ -239,5 +251,62 @@ func TestHasRestoredCapacityNeedsAFreshReadWithRoomStatedInEveryWindow(t *testin
 	}
 	if HasRestoredCapacity(nil, startedAtMS) {
 		t.Fatal("no reading is not restored capacity")
+	}
+}
+
+func TestHasRestoredCapacityRespectsIndependentPoolPolicies(t *testing.T) {
+	t.Parallel()
+	startedAtMS := time.Now().UnixMilli()
+	agPartial := &NormalizedQuota{
+		Provider:     "antigravity",
+		Status:       "warning",
+		ObservedAtMS: startedAtMS,
+		Windows: []QuotaWindow{
+			{ID: "ag_gem_5h", Label: "Gemini Models · 5h", Scope: "group", RemainingPercent: floatPtr(100)},
+			{ID: "ag_claude_5h", Label: "Claude and GPT models · 5h", Scope: "group", RemainingPercent: floatPtr(0)},
+		},
+	}
+	if !HasRestoredCapacity(agPartial, startedAtMS) {
+		t.Fatal("antigravity with Gemini at 100% still has usable capacity despite exhausted Claude and GPT")
+	}
+
+	agAllExhausted := &NormalizedQuota{
+		Provider:     "antigravity",
+		Status:       "exhausted",
+		ObservedAtMS: startedAtMS,
+		Windows: []QuotaWindow{
+			{ID: "ag_gem_5h", Label: "Gemini Models · 5h", Scope: "group", RemainingPercent: floatPtr(0)},
+			{ID: "ag_claude_5h", Label: "Claude and GPT models · 5h", Scope: "group", RemainingPercent: floatPtr(0)},
+		},
+	}
+	if HasRestoredCapacity(agAllExhausted, startedAtMS) {
+		t.Fatal("antigravity with every pool at 0% must not report restored capacity")
+	}
+
+	agSurvivingPoolUnstated := &NormalizedQuota{
+		Provider:     "antigravity",
+		Status:       "warning",
+		ObservedAtMS: startedAtMS,
+		Windows: []QuotaWindow{
+			{ID: "ag_gem_5h", Label: "Gemini Models · 5h", Scope: "group", RemainingPercent: floatPtr(100)},
+			{ID: "ag_gem_7d", Label: "Gemini Models · 7d", Scope: "group"},
+			{ID: "ag_claude_5h", Label: "Claude and GPT models · 5h", Scope: "group", RemainingPercent: floatPtr(0)},
+		},
+	}
+	if HasRestoredCapacity(agSurvivingPoolUnstated, startedAtMS) {
+		t.Fatal("a surviving pool with an unstated window must not confirm restored capacity")
+	}
+
+	agExhaustedWithUnreadablePeer := &NormalizedQuota{
+		Provider:     "antigravity",
+		Status:       "warning",
+		ObservedAtMS: startedAtMS,
+		Windows: []QuotaWindow{
+			{ID: "ag_gem_5h", Label: "Gemini Models · 5h", Scope: "group", RemainingPercent: floatPtr(0)},
+			{ID: "ag_claude_5h", Label: "Claude and GPT models · 5h", Scope: "group"},
+		},
+	}
+	if HasRestoredCapacity(agExhaustedWithUnreadablePeer, startedAtMS) {
+		t.Fatal("an exhausted pool paired only with an unreadable peer must not confirm restored capacity")
 	}
 }

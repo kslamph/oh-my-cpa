@@ -17,6 +17,7 @@ import (
 
 	"github.com/oh-my-cpa/oh-my-cpa/internal/cpa/configyaml"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/cpa/management"
+	"github.com/oh-my-cpa/oh-my-cpa/internal/operations"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/repository"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/statecoord"
 )
@@ -259,8 +260,24 @@ type projectedConfigState struct {
 }
 
 type pendingProviderToggle struct {
-	Disabled bool   `json:"disabled"`
-	Seq      uint64 `json:"seq"`
+	Disabled                    bool     `json:"disabled"`
+	Seq                         uint64   `json:"seq"`
+	ExpectedMembers             []string `json:"expected_members,omitempty"`
+	ExpectedKeyFingerprints     []string `json:"expected_key_fingerprints,omitempty"`
+	ExpectedEndpointFingerprint string   `json:"expected_endpoint_fingerprint,omitempty"`
+}
+
+func clonePendingProviderToggles(src map[string]pendingProviderToggle) map[string]pendingProviderToggle {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]pendingProviderToggle, len(src))
+	for k, v := range src {
+		v.ExpectedMembers = slices.Clone(v.ExpectedMembers)
+		v.ExpectedKeyFingerprints = slices.Clone(v.ExpectedKeyFingerprints)
+		dst[k] = v
+	}
+	return dst
 }
 
 type pendingAuthFileStatus struct {
@@ -278,9 +295,10 @@ func encodeAuthFileSelector(name, authIndex string) string {
 
 // SafeProviderStatusDTO exposes non-secret enablement state for reconciliation payloads.
 type SafeProviderStatusDTO struct {
-	ID       string `json:"id"`
-	Family   string `json:"family"`
-	Disabled bool   `json:"disabled"`
+	ID        string `json:"id"`
+	Family    string `json:"family"`
+	Disabled  bool   `json:"disabled"`
+	AuthIndex string `json:"auth_index,omitempty"`
 }
 
 // SafeAuthFileStatusDTO exposes non-secret OAuth credential enablement state for reconciliation payloads.
@@ -363,7 +381,7 @@ func cloneProjectedConfigState(src projectedConfigState) projectedConfigState {
 	errorRules := cloneOAuthErrorRulesMap(src.OAuthErrorRules)
 	familyToggles := make(map[management.ConfigKeyFamily]map[string]pendingProviderToggle, len(src.PendingFamilyToggles))
 	for fam, m := range src.PendingFamilyToggles {
-		familyToggles[fam] = maps.Clone(m)
+		familyToggles[fam] = clonePendingProviderToggles(m)
 	}
 	return projectedConfigState{
 		Scalars:                    src.Scalars,
@@ -397,7 +415,7 @@ func cloneProjectedConfigState(src projectedConfigState) projectedConfigState {
 		AuthFilesUnavailable:       src.AuthFilesUnavailable,
 		PendingAuthStatus:          maps.Clone(src.PendingAuthStatus),
 		AuthStatusSeq:              src.AuthStatusSeq,
-		PendingOpenAIToggles:       maps.Clone(src.PendingOpenAIToggles),
+		PendingOpenAIToggles:       clonePendingProviderToggles(src.PendingOpenAIToggles),
 		PendingFamilyToggles:       familyToggles,
 		ProviderToggleSeq:          src.ProviderToggleSeq,
 	}
@@ -408,9 +426,10 @@ func buildSafeProjectedStateDTO(state projectedConfigState) SafeProjectedStateDT
 	for _, spec := range providerConfigFamilies {
 		for index, entry := range state.ConfigFamilies[spec.Family] {
 			statuses = append(statuses, SafeProviderStatusDTO{
-				ID:       fmt.Sprintf("%s%d", spec.IDPrefix, index),
-				Family:   string(spec.Family),
-				Disabled: management.IsExcludedAll(entry.ExcludedModels),
+				ID:        fmt.Sprintf("%s%d", spec.IDPrefix, index),
+				Family:    string(spec.Family),
+				Disabled:  management.IsExcludedAll(entry.ExcludedModels),
+				AuthIndex: entry.AuthIndex,
 			})
 		}
 	}
@@ -802,6 +821,9 @@ func (h *Handler) registerCoordinatorDomains(coord *statecoord.Coordinator[proje
 			if err != nil {
 				return err
 			}
+			if err := h.reconcilePendingConnectionRemapsLocked(ctx, openAICompatibilityFamily); err != nil {
+				return err
+			}
 			liveEntries, err := client.EditableOpenAICompatibility(ctx)
 			if err != nil {
 				return err
@@ -818,6 +840,23 @@ func (h *Handler) registerCoordinatorDomains(coord *statecoord.Coordinator[proje
 				}
 				if matches != 1 {
 					return management.ErrConfigChanged
+				}
+				if len(toggle.ExpectedMembers) > 0 || toggle.ExpectedEndpointFingerprint != "" {
+					liveEndpointFP := providerEndpointFingerprint(h.cipher, management.ConfigKeyFamily(openAICompatibilityFamily), liveEntries[matchedIdx].BaseURL)
+					if liveEndpointFP != toggle.ExpectedEndpointFingerprint {
+						return newProviderWriteErrorWithCode(http.StatusConflict, "provider endpoint changed before toggle was applied", providerStaleIdentityCode)
+					}
+				}
+				if len(toggle.ExpectedMembers) > 0 {
+					actualTokens := h.openAICompatMemberTokens(liveEntries[matchedIdx])
+					if err := verifyConnectionMembership(actualTokens, "", toggle.ExpectedMembers, false); err != nil {
+						liveFPs := h.openAICompatStoredKeyFingerprints(liveEntries[matchedIdx])
+						if len(toggle.ExpectedKeyFingerprints) == 0 ||
+							!slices.Equal(liveFPs, toggle.ExpectedKeyFingerprints) ||
+							!isSelfToggleTokenTransition(actualTokens, toggle.ExpectedMembers) {
+							return err
+						}
+					}
 				}
 				liveEntries[matchedIdx].Disabled = toggle.Disabled
 			}
@@ -850,6 +889,9 @@ func (h *Handler) registerCoordinatorDomains(coord *statecoord.Coordinator[proje
 			}
 			client, err := h.capabilityClient(ctx)
 			if err != nil {
+				return err
+			}
+			if err := h.reconcilePendingConnectionRemapsLocked(ctx, string(family)); err != nil {
 				return err
 			}
 			liveEntries, err := client.EditableConfigAPIKeys(ctx, family)
@@ -1003,8 +1045,8 @@ func (h *Handler) registerCoordinatorDomains(coord *statecoord.Coordinator[proje
 			h.stateCoord.UpdateBaseline(func(state *projectedConfigState, _ []statecoord.DomainKey) {
 				state.CommittedETag = ""
 			})
-			_, err = client.PatchAuthFileStatus(ctx, pending.Name, pending.AuthIndex, pending.Disabled)
-			return err
+			return h.operationsService().SetManualCredentialStatusUnderGate(ctx, client,
+				operations.CredentialTarget{Name: pending.Name, AuthIndex: pending.AuthIndex}, pending.Disabled, "")
 		},
 		CleanPending: func(state *projectedConfigState, key statecoord.DomainKey, flushed projectedConfigState) {
 			selector := strings.TrimPrefix(string(key), stateDomainAuthFileStatusPrefix)
@@ -1091,7 +1133,7 @@ func rebaseProjectedConfigState(fresh, pending projectedConfigState, dirty []sta
 			fresh.ClientKeyModelAccess = cloneClientKeyModelAccess(pending.ClientKeyModelAccess)
 			fresh.ClientKeyAccessDirty = pending.ClientKeyAccessDirty
 		case domain == stateDomainOpenAICompat:
-			fresh.PendingOpenAIToggles = maps.Clone(pending.PendingOpenAIToggles)
+			fresh.PendingOpenAIToggles = clonePendingProviderToggles(pending.PendingOpenAIToggles)
 			for idx := range fresh.OpenAICompat {
 				entry := &fresh.OpenAICompat[idx]
 				if toggle, ok := fresh.PendingOpenAIToggles[openAIToggleSelector(idx, entry.Name)]; ok {
@@ -1556,14 +1598,36 @@ func (h *Handler) mutateCoordinatorWithAudit(
 	details map[string]any,
 	mutateFn func(state *projectedConfigState) error,
 ) (uint64, error) {
+	return h.mutateCoordinatorWithAuditAndFlushCheck(request, domain, action, targetType, targetID, details, nil, mutateFn)
+}
+
+func (h *Handler) mutateCoordinatorWithAuditAndFlushCheck(
+	request *http.Request,
+	domain statecoord.DomainKey,
+	action, targetType, targetID string,
+	details map[string]any,
+	shouldFlushUnderGate func(context.Context) (bool, error),
+	mutateFn func(state *projectedConfigState) error,
+) (uint64, error) {
+	ctx := request.Context()
 	rec := h.buildPendingAuditRecord(request, action, targetType, targetID, details)
-	if !isSyncWriteRequested(request) {
-		return h.stateCoord.MutateWithAudit(request.Context(), domain, &rec, mutateFn)
+	isSync := isSyncWriteRequested(request)
+	if !isSync && shouldFlushUnderGate == nil {
+		return h.stateCoord.MutateWithAudit(ctx, domain, &rec, mutateFn)
 	}
-	if err := h.providerWrites.acquire(request.Context()); err != nil {
+	if err := h.providerWrites.acquire(ctx); err != nil {
 		return 0, err
 	}
 	defer h.providerWrites.release()
+	if !isSync {
+		shouldFlush, err := shouldFlushUnderGate(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if !shouldFlush {
+			return h.stateCoord.MutateWithAudit(ctx, domain, &rec, mutateFn)
+		}
+	}
 	h.configMu.Lock()
 	defer h.configMu.Unlock()
 	// Drain any pre-existing dirty domains before publishing this synchronous mutation so
@@ -1635,8 +1699,11 @@ func projectProviderItemsFromRaw(
 		for ki, k := range entry.APIKeyEntries {
 			authIndexes = append(authIndexes, nonEmptyStrings(k.AuthIndex)...)
 			runtimeKeys = append(runtimeKeys, providerRuntimeKey{
-				authIndex: k.AuthIndex,
-				apiKey:    k.APIKey,
+				authIndex:     k.AuthIndex,
+				liveAuthIndex: k.AuthIndex,
+				apiKey:        k.APIKey,
+				proxyURL:      k.ProxyURL,
+				weight:        k.Weight,
 			})
 			keyEntries = append(keyEntries, ProviderKeyEntryDTO{
 				ConnectionPool:          providerPoolSettingsDTO(k.ConnectionPool),

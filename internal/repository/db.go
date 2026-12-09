@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	appcrypto "github.com/oh-my-cpa/oh-my-cpa/internal/crypto"
@@ -39,8 +40,22 @@ type OpenOption func(*openConfig) error
 type openConfig struct {
 	cipher               *appcrypto.Cipher
 	backup               BackupConfig
+	tuning               SQLiteTuning
 	migrateUntil         int
 	disableFastBootstrap bool
+}
+
+// WithSQLiteTuning overrides per-connection SQLite memory pragmas (cache_size
+// and optional mmap_size). Zero CacheSizeMB uses DefaultSQLiteCacheSizeMB.
+func WithSQLiteTuning(tuning SQLiteTuning) OpenOption {
+	return func(config *openConfig) error {
+		normalized, err := tuning.normalize()
+		if err != nil {
+			return err
+		}
+		config.tuning = normalized
+		return nil
+	}
 }
 
 // withMigrationsUntil stops Open's migration at a version, so an upgrade test
@@ -108,6 +123,7 @@ type DB struct {
 
 	cipher    *appcrypto.Cipher
 	backup    BackupConfig
+	tuning    SQLiteTuning
 	path      string
 	driver    string
 	writeGate *writeGate
@@ -146,7 +162,9 @@ func Open(ctx context.Context, databasePath string, options ...OpenOption) (*DB,
 	// rebuilds usage_events. Containers run with a read-only root filesystem and one
 	// writable data volume, so the default /tmp cannot hold those files. SQLite
 	// consults SQLITE_TMPDIR before TMPDIR; keep an explicit operator setting.
-	if isFileDatabase(databasePath) {
+	// Under `go test`, setting process-global SQLITE_TMPDIR pins it to the first
+	// test's t.TempDir(), which fails with ENOENT after that subtest deletes it.
+	if !testing.Testing() && isFileDatabase(databasePath) {
 		if _, configured := os.LookupEnv("SQLITE_TMPDIR"); !configured {
 			if err := os.Setenv("SQLITE_TMPDIR", filepath.Dir(databasePath)); err != nil {
 				return nil, fmt.Errorf("set SQLite temporary directory: %w", err)
@@ -154,14 +172,15 @@ func Open(ctx context.Context, databasePath string, options ...OpenOption) (*DB,
 		}
 	}
 
-	// busy_timeout and WAL are connection settings; the URI applies them to
-	// every pooled connection opened by modernc.org/sqlite. The pool is opened
-	// through this package's gated driver, which is what makes a maintenance job
-	// and a writer unable to overlap - see writegate.go for why that boundary is
-	// at the driver rather than in the call sites. Preserve an existing SQLite URI
-	// query (notably file::memory:?cache=shared).
+	tuning, err := config.tuning.normalize()
+	if err != nil {
+		return nil, fmt.Errorf("configure SQLite tuning: %w", err)
+	}
+	// busy_timeout and ordered connection setup pragmas (page_size -> auto_vacuum ->
+	// foreign_keys -> journal_mode -> synchronous -> cache_size -> analysis_limit ->
+	// optional mmap_size) are applied inside gatedConnector below the write gate.
+	// Preserve an existing SQLite URI query (notably file::memory:?cache=shared).
 	registerGatedDriver()
-	dsn := gatedDSN(databasePath)
 	// One gate per DB. Every pool derived from this value - the application pool and the
 	// maintenance service's own connection - receives the same gate, so they exclude each
 	// other while a different database is unaffected.
@@ -171,14 +190,14 @@ func Open(ctx context.Context, databasePath string, options ...OpenOption) (*DB,
 	// deliberate and cheap to rely on, because a process runs one Open; stating it here keeps
 	// the contract honest instead of implying a per-path registry that does not exist.
 	gate := &writeGate{}
-	database := openGatedPool(dsn, gate)
+	database := openGatedPool(databasePath, tuning, gate)
 	database.SetMaxOpenConns(1)
 	database.SetMaxIdleConns(1)
 	if err := database.PingContext(ctx); err != nil {
 		database.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-	wrapped := &DB{SQL: database, cipher: config.backup.Cipher, backup: config.backup, path: databasePath, driver: gatedDriverName, writeGate: gate, migrateUntil: config.migrateUntil, disableFastBootstrap: config.disableFastBootstrap}
+	wrapped := &DB{SQL: database, cipher: config.backup.Cipher, backup: config.backup, tuning: tuning, path: databasePath, driver: gatedDriverName, writeGate: gate, migrateUntil: config.migrateUntil, disableFastBootstrap: config.disableFastBootstrap}
 	if wrapped.cipher == nil {
 		wrapped.cipher = config.cipher
 	}
@@ -207,11 +226,11 @@ type migrationSpec struct {
 }
 
 var (
-	migrationsOnce    sync.Once
-	cachedMigrations  []migrationSpec
-	cachedMigrateErr  error
-	freshBootstrapMu  sync.Mutex
-	freshBootstrapSQL string
+	migrationsOnce        sync.Once
+	cachedMigrations      []migrationSpec
+	cachedMigrateErr      error
+	freshBootstrapMu      sync.Mutex
+	bootstrapSQLByVersion = map[int]string{}
 )
 
 func loadMigrations() ([]migrationSpec, error) {
@@ -303,10 +322,32 @@ func (db *DB) Migrate(ctx context.Context) error {
 		return nil
 	}
 
-	canFastBootstrap := !db.disableFastBootstrap && db.migrateUntil == 0 && len(appliedVersions) == 0 && isFreshEmptyDatabase(ctx, db.SQL)
+	canFastBootstrap := !db.disableFastBootstrap && len(appliedVersions) == 0 && isFreshEmptyDatabase(ctx, db.SQL)
+	maxVersion := 0
+	if len(specs) > 0 {
+		maxVersion = specs[len(specs)-1].version
+	}
+	targetVersion := db.migrateUntil
+	effectiveTarget := targetVersion
+	if effectiveTarget == 0 {
+		effectiveTarget = maxVersion
+	}
 	if canFastBootstrap {
 		freshBootstrapMu.Lock()
-		bootstrapSQL := freshBootstrapSQL
+		bootstrapSQL := bootstrapSQLByVersion[targetVersion]
+		if bootstrapSQL == "" && targetVersion == 0 {
+			bootstrapSQL = bootstrapSQLByVersion[effectiveTarget]
+		}
+		bestPrevVersion := 0
+		bestPrevSQL := ""
+		if bootstrapSQL == "" {
+			for version, snapshot := range bootstrapSQLByVersion {
+				if version > 0 && version < effectiveTarget && version > bestPrevVersion && snapshot != "" {
+					bestPrevVersion = version
+					bestPrevSQL = snapshot
+				}
+			}
+		}
 		freshBootstrapMu.Unlock()
 		if bootstrapSQL != "" {
 			tx, err := db.SQL.BeginTx(ctx, nil)
@@ -318,10 +359,29 @@ func (db *DB) Migrate(ctx context.Context) error {
 				}
 				_ = tx.Rollback()
 			}
+		} else if bestPrevSQL != "" {
+			tx, err := db.SQL.BeginTx(ctx, nil)
+			if err == nil {
+				if _, execErr := tx.ExecContext(ctx, bestPrevSQL); execErr == nil {
+					if commitErr := tx.Commit(); commitErr == nil {
+						filtered := pending[:0]
+						for _, spec := range pending {
+							if spec.version > bestPrevVersion {
+								filtered = append(filtered, spec)
+							}
+						}
+						pending = filtered
+					} else {
+						_ = tx.Rollback()
+					}
+				} else {
+					_ = tx.Rollback()
+				}
+			}
 		}
 	}
 
-	if db.requiresMigrationBackup(ctx) {
+	if !canFastBootstrap && db.requiresMigrationBackup(ctx) {
 		if err := db.createMigrationBackup(ctx, pending[0].version); err != nil {
 			return err
 		}
@@ -352,13 +412,53 @@ func (db *DB) Migrate(ctx context.Context) error {
 	}
 
 	if canFastBootstrap {
+		appliedSpecs := make([]migrationSpec, 0, len(specs))
+		for _, spec := range specs {
+			if targetVersion > 0 && spec.version > targetVersion {
+				continue
+			}
+			appliedSpecs = append(appliedSpecs, spec)
+		}
 		freshBootstrapMu.Lock()
-		if freshBootstrapSQL == "" {
-			if snapshot, snapErr := buildFreshBootstrapSQL(ctx, db.SQL, specs); snapErr == nil {
-				freshBootstrapSQL = snapshot
+		if bootstrapSQLByVersion[targetVersion] == "" {
+			if snapshot, snapErr := buildFreshBootstrapSQL(ctx, db.SQL, appliedSpecs); snapErr == nil {
+				bootstrapSQLByVersion[targetVersion] = snapshot
+				if targetVersion == 0 && effectiveTarget > 0 {
+					bootstrapSQLByVersion[effectiveTarget] = snapshot
+				}
 			}
 		}
 		freshBootstrapMu.Unlock()
+	} else {
+		// Existing databases that just applied migrations may have added or
+		// rebuilt indexes; refresh sqlite_stat1 under DefaultSQLiteAnalysisLimit
+		// without failing startup if optimization returns an error.
+		if err := db.OptimizeQueryPlanner(ctx, true); err != nil {
+			slog.WarnContext(ctx, "post-migration query planner optimization failed", "error", err)
+		}
+	}
+	return nil
+}
+
+// OptimizeQueryPlanner updates SQLite query-planner statistics (sqlite_stat1)
+// under DefaultSQLiteAnalysisLimit so large tables finish in milliseconds and
+// sqlite_stat4 sample histograms stay empty. When includeUnanalyzed is true,
+// PRAGMA optimize(0x10002) also analyzes tables that have no sqlite_stat1 entry
+// yet; otherwise plain PRAGMA optimize checks only tables queried on this
+// connection whose row count changed materially.
+func (db *DB) OptimizeQueryPlanner(ctx context.Context, includeUnanalyzed bool) error {
+	if db == nil || db.SQL == nil {
+		return errors.New("database is not initialized")
+	}
+	if _, err := db.SQL.ExecContext(ctx, fmt.Sprintf(`PRAGMA analysis_limit = %d`, DefaultSQLiteAnalysisLimit)); err != nil {
+		return fmt.Errorf("set SQLite analysis_limit: %w", err)
+	}
+	statement := `PRAGMA optimize`
+	if includeUnanalyzed {
+		statement = `PRAGMA optimize(0x10002)`
+	}
+	if _, err := db.SQL.ExecContext(ctx, statement); err != nil {
+		return fmt.Errorf("optimize SQLite query planner: %w", err)
 	}
 	return nil
 }
@@ -373,7 +473,7 @@ func isFreshEmptyDatabase(ctx context.Context, sqlDB *sql.DB) bool {
 
 func buildFreshBootstrapSQL(ctx context.Context, sqlDB *sql.DB, specs []migrationSpec) (string, error) {
 	rows, err := sqlDB.QueryContext(ctx, `
-		SELECT sql
+		SELECT type, name, sql
 		FROM sqlite_master
 		WHERE sql IS NOT NULL
 		  AND name NOT LIKE 'sqlite_%'
@@ -390,22 +490,108 @@ func buildFreshBootstrapSQL(ctx context.Context, sqlDB *sql.DB, specs []migratio
 	}
 	defer rows.Close()
 
-	var builder strings.Builder
+	var tableDDLs []string
+	var tableNames []string
+	var postTableDDLs []string
 	for rows.Next() {
-		var ddl string
-		if err := rows.Scan(&ddl); err != nil {
+		var objType, name, ddl string
+		if err := rows.Scan(&objType, &name, &ddl); err != nil {
 			return "", err
 		}
-		builder.WriteString(ddl)
-		builder.WriteString(";\n")
+		if objType == "table" {
+			tableDDLs = append(tableDDLs, ddl)
+			tableNames = append(tableNames, name)
+		} else {
+			postTableDDLs = append(postTableDDLs, ddl)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	builder.WriteString("INSERT INTO pricing_catalog_state (id, updated_at_ms) VALUES (1, 0);\n")
-	builder.WriteString("INSERT INTO usage_aggregation_checkpoints (name, last_usage_event_id, created_at_ms, updated_at_ms) VALUES ('facts', 0, unixepoch() * 1000, unixepoch() * 1000);\n")
+
+	var builder strings.Builder
+	for _, ddl := range tableDDLs {
+		builder.WriteString(ddl)
+		builder.WriteString(";\n")
+	}
+	// Capture any seed rows created by migrations up to this version before
+	// triggers/indexes are attached so bootstrap matches step-by-step migrations
+	// at every historical schema version.
+	for _, table := range tableNames {
+		seedInserts, err := dumpTableSeedInserts(ctx, sqlDB, table)
+		if err != nil {
+			return "", err
+		}
+		builder.WriteString(seedInserts)
+	}
+	for _, ddl := range postTableDDLs {
+		builder.WriteString(ddl)
+		builder.WriteString(";\n")
+	}
 	for _, spec := range specs {
 		fmt.Fprintf(&builder, "INSERT INTO schema_migrations(version, applied_at) VALUES (%d, unixepoch());\n", spec.version)
+	}
+	return builder.String(), nil
+}
+
+func dumpTableSeedInserts(ctx context.Context, sqlDB *sql.DB, table string) (string, error) {
+	quotedTable := `"` + strings.ReplaceAll(table, `"`, `""`) + `"`
+	rows, err := sqlDB.QueryContext(ctx, `SELECT * FROM `+quotedTable)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return "", err
+	}
+	if len(cols) == 0 {
+		return "", nil
+	}
+	quotedCols := make([]string, len(cols))
+	for i, col := range cols {
+		quotedCols[i] = `"` + strings.ReplaceAll(col, `"`, `""`) + `"`
+	}
+	prefix := fmt.Sprintf("INSERT INTO %s (%s) VALUES (", quotedTable, strings.Join(quotedCols, ", "))
+	var builder strings.Builder
+	values := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range values {
+		ptrs[i] = &values[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return "", err
+		}
+		builder.WriteString(prefix)
+		for i, value := range values {
+			if i > 0 {
+				builder.WriteString(", ")
+			}
+			switch v := value.(type) {
+			case nil:
+				builder.WriteString("NULL")
+			case int64:
+				fmt.Fprintf(&builder, "%d", v)
+			case float64:
+				fmt.Fprintf(&builder, "%g", v)
+			case string:
+				builder.WriteByte('\'')
+				builder.WriteString(strings.ReplaceAll(v, "'", "''"))
+				builder.WriteByte('\'')
+			case []byte:
+				fmt.Fprintf(&builder, "X'%x'", v)
+			default:
+				text := fmt.Sprint(v)
+				builder.WriteByte('\'')
+				builder.WriteString(strings.ReplaceAll(text, "'", "''"))
+				builder.WriteByte('\'')
+			}
+		}
+		builder.WriteString(");\n")
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
 	}
 	return builder.String(), nil
 }
@@ -487,6 +673,10 @@ func migrationHook(version int) func(context.Context, *sql.Tx, *DB) error {
 		return backfillAndRollupClientAttributionTx
 	case 70:
 		return repairCodexDesktopClientAgentTx
+	case 75:
+		return backfillUsageFactsPeakTpsTx
+	case 82:
+		return addUsageFactsClientAbortsTx
 	}
 	return nil
 }

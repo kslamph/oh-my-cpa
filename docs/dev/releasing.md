@@ -42,7 +42,7 @@ gh secret set DOCKERHUB_TOKEN --repo WizisCool/oh-my-cpa
 Generate the release signing key once on a trusted machine:
 
 ```bash
-node scripts/sign-release-manifest.mjs --generate-key release-signing-key.txt
+node scripts/release/sign-release-manifest.mjs --generate-key release-signing-key.txt
 gh secret set RELEASE_SIGNING_KEY --repo WizisCool/oh-my-cpa < release-signing-key.txt
 ```
 
@@ -64,8 +64,9 @@ signed automatic OMC updates.
    The installation guides use stable aliases, so they do not need a version bump.
 2. Run the checks required by [Testing](testing.md). Land the preparation on `main`
    and wait for that exact commit's main CI to be green. A release-preparation PR may
-   use `chore(release): prepare vX.Y.Z` so automated review does not re-review notes
-   about already reviewed changes.
+   use `chore(release): prepare vX.Y.Z` with the `chore` label so automated review does
+   not re-review notes about already reviewed changes and generated GitHub Release notes
+   exclude the preparation PR.
 3. From a clean checkout of that verified commit, derive and publish its tag:
 
    ```bash
@@ -87,16 +88,18 @@ signed automatic OMC updates.
    packaging runs isolated from shared CI caches against the same verified source;
    its extracted Linux package is smoke-tested.
 5. After image and native assets succeed, release publication revalidates attachments,
-   signs `release-manifest.json` and stages the GitHub release as a draft. It publishes
-   only after every attachment succeeds. Docker `latest` promotion follows public
-   release publication and rechecks that a newer version has not appeared.
+   signs `release-manifest.json` and stages the GitHub release as a draft. GitHub
+   appends categorized release notes configured by [`.github/release.yml`](../../.github/release.yml)
+   below the Docker and native delivery header. It publishes only after every attachment
+   succeeds. Docker `latest` promotion follows public release publication and rechecks
+   that a newer version has not appeared.
 6. Verify the public manifest, image and native assets. Check an installation's running
    version and update observation. Versioned pulls must work independently of `latest`.
 
 ## Native packages
 
 The platform matrix and filenames are declared in
-[`native-release.mjs`](../../scripts/native-release.mjs). It currently covers Darwin,
+[`native-release.mjs`](../../scripts/release/native-release.mjs). It currently covers Darwin,
 Windows, Linux and FreeBSD on amd64/arm64, with zip for Windows and tar.gz elsewhere.
 Each archive includes the executable, license, READMEs, installation/operations/SQLite
 guides and a native environment example. It contains no secrets or runtime data.
@@ -114,8 +117,8 @@ To reproduce packaging on Linux with the pinned toolchains, GNU tar, zip and unz
 
 ```bash
 pnpm install --frozen-lockfile
-RELEASE_TAG=v$(node -p 'require("./package.json").version') node scripts/native-release.mjs
-RELEASE_TAG=v$(node -p 'require("./package.json").version') node scripts/native-release-smoke.mjs
+RELEASE_TAG=v$(node -p 'require("./package.json").version') node scripts/release/native-release.mjs
+RELEASE_TAG=v$(node -p 'require("./package.json").version') node scripts/release/native-release-smoke.mjs
 ```
 
 The builder produces the SPA once, verifies Go metadata, normalizes archive metadata

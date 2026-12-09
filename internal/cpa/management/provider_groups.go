@@ -21,7 +21,9 @@ import (
 
 // keyGroupOrigin ties an editable entry to the stored group it was read from.
 type keyGroupOrigin struct {
-	group map[string]any
+	group    map[string]any
+	index    int
+	hasIndex bool
 }
 
 // groupSharedFields use whole-value inheritance. Nested connection-pool blocks
@@ -29,21 +31,24 @@ type keyGroupOrigin struct {
 var groupSharedFields = []string{
 	"base-url", "priority", "prefix", "proxy-url", "headers", "models",
 	"excluded-models", "disable-cooling", "request-retry", "request-scoped-errors",
+	"allow-vertex-signatures", "disable-image-generation",
 }
 
 // keyZeroOverrides are the shared settings whose absence CPA reads as the zero
 // value, so a key can clear its group's value by stating that zero. The other
-// shared settings (disable-cooling, request-retry) are pointers in CPA, where
-// absent means "inherit the global setting" and no key-level value says that;
-// a key that clears one of them is moved into a group of its own instead.
+// shared settings (disable-cooling, request-retry, disable-image-generation)
+// are pointers in CPA, where absent means "inherit the global setting" and no
+// key-level value says that; a key that clears one of them is moved into a
+// group of its own instead.
 var keyZeroOverrides = map[string]any{
-	"priority":              float64(0),
-	"prefix":                "",
-	"proxy-url":             "",
-	"headers":               map[string]any{},
-	"models":                []any{},
-	"excluded-models":       []any{},
-	"request-scoped-errors": []any{},
+	"priority":                float64(0),
+	"prefix":                  "",
+	"proxy-url":               "",
+	"headers":                 map[string]any{},
+	"models":                  []any{},
+	"excluded-models":         []any{},
+	"request-scoped-errors":   []any{},
+	"allow-vertex-signatures": false,
 }
 
 // GroupsPath is the v8 configuration path of the family's credential groups.
@@ -99,7 +104,7 @@ type storedKey struct {
 func flattenKeyGroups(groups []map[string]any) []storedKey {
 	var out []storedKey
 	for groupIndex, group := range groups {
-		origin := &keyGroupOrigin{group: group}
+		origin := &keyGroupOrigin{group: group, index: groupIndex, hasIndex: true}
 		keys, _ := group["keys"].([]any)
 		for keyIndex, rawKey := range keys {
 			key, ok := rawKey.(map[string]any)
@@ -145,6 +150,10 @@ func (c *Client) EditableConfigAPIKeys(ctx context.Context, family ConfigKeyFami
 	if err != nil {
 		return nil, err
 	}
+	return editableConfigAPIKeys(family, runtime, groups)
+}
+
+func editableConfigAPIKeys(family ConfigKeyFamily, runtime []ConfigAPIKey, groups []map[string]any) ([]ConfigAPIKey, error) {
 	stored := flattenKeyGroups(groups)
 	entries := make([]ConfigAPIKey, len(runtime))
 	// Matching moves forward only, so of two stored keys with the same API key
@@ -167,8 +176,15 @@ func (c *Client) EditableConfigAPIKeys(ctx context.Context, family ConfigKeyFami
 			}
 			entry.AuthIndex = live.AuthIndex
 			entry.origin = stored[j].origin
+			entry.groupKeyIndexPlus1 = stored[j].keyIndex + 1
 			keys := entry.origin.group["keys"].([]any)
-			entry.pool, err = storedConfigKeyPool(entry.origin.group, keys[stored[j].keyIndex].(map[string]any))
+			rawKey := keys[stored[j].keyIndex].(map[string]any)
+			if rawVal, has := rawKey["allow-vertex-signatures"]; has {
+				if allow, ok := rawVal.(bool); ok && !allow {
+					entry.explicitAllowVertexSignaturesFalse = true
+				}
+			}
+			entry.pool, err = storedConfigKeyPool(entry.origin.group, rawKey)
 			if err != nil {
 				return nil, fmt.Errorf("decode connection pool: %w", err)
 			}
@@ -283,6 +299,9 @@ func regroupConfigKeys(family string, entries []ConfigAPIKey) ([]map[string]any,
 		origin := entries[i].origin
 		if origin != nil {
 			if key, fits := keyWithinGroup(entryFields, settled[origin]); fits {
+				if !entries[i].AllowVertexSignatures && entries[i].explicitAllowVertexSignaturesFalse {
+					key["allow-vertex-signatures"] = false
+				}
 				if err := entries[i].writeKeyPool(key); err != nil {
 					return nil, err
 				}
@@ -435,7 +454,9 @@ func keyWithinGroup(entryFields map[string]any, shared map[string]any) (map[stri
 			if !canClear {
 				return nil, false
 			}
-			key[field] = zero
+			if !reflect.DeepEqual(sharedValue, zero) {
+				key[field] = zero
+			}
 		}
 	}
 	return key, true
@@ -535,9 +556,7 @@ func (c *Client) EditableOpenAICompatibility(ctx context.Context) ([]OpenAICompa
 			if err := json.Unmarshal(data, &entry); err != nil {
 				return nil, fmt.Errorf("decode %s: %w", strings.Join(OPENAI_COMPATIBILITY_GROUPS_PATH, "."), err)
 			}
-			for k := range entry.APIKeyEntries {
-				entry.APIKeyEntries[k].AuthIndex = runtimeKeyAuthIndex(live, entry.APIKeyEntries[k].APIKey)
-			}
+			attachOpenAICompatRuntimeAuthIndexes(&entry, live)
 			// Preserve CPA's live Disabled state when runtime and stored views share the entry,
 			// while retaining the runtime projection for normalized endpoints and key indexes.
 			liveCopy := live
@@ -549,13 +568,22 @@ func (c *Client) EditableOpenAICompatibility(ctx context.Context) ([]OpenAICompa
 	return entries, nil
 }
 
-func runtimeKeyAuthIndex(provider OpenAICompatibility, apiKey string) string {
-	for _, key := range provider.APIKeyEntries {
-		if strings.TrimSpace(key.APIKey) == strings.TrimSpace(apiKey) {
-			return key.AuthIndex
+// attachOpenAICompatRuntimeAuthIndexes matches stored key entries to live
+// runtime auth indexes in forward order so duplicate stored keys never borrow
+// an earlier key's runtime identity.
+func attachOpenAICompatRuntimeAuthIndexes(entry *OpenAICompatibility, live OpenAICompatibility) {
+	nextLive := 0
+	for k := range entry.APIKeyEntries {
+		target := strings.TrimSpace(entry.APIKeyEntries[k].APIKey)
+		entry.APIKeyEntries[k].AuthIndex = ""
+		for j := nextLive; j < len(live.APIKeyEntries); j++ {
+			if strings.TrimSpace(live.APIKeyEntries[j].APIKey) == target {
+				entry.APIKeyEntries[k].AuthIndex = live.APIKeyEntries[j].AuthIndex
+				nextLive = j + 1
+				break
+			}
 		}
 	}
-	return ""
 }
 
 func canonicalProviderEndpoint(raw string) string {
@@ -572,6 +600,51 @@ func canonicalProviderEndpoint(raw string) string {
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	parsed.RawPath = strings.TrimRight(parsed.RawPath, "/")
 	return parsed.String()
+}
+
+// defaultEndpointForFamily returns the canonical official endpoint CPA uses
+// when a stored config group omits base-url. Families without an implicit
+// upstream default return "".
+func defaultEndpointForFamily(family ConfigKeyFamily) string {
+	switch family {
+	case ConfigFamilyClaude:
+		return "https://api.anthropic.com"
+	case ConfigFamilyGemini, ConfigFamilyInteractions:
+		return "https://generativelanguage.googleapis.com"
+	default:
+		return ""
+	}
+}
+
+// CanonicalFamilyEndpoint resolves a stored or submitted base URL for family to
+// its canonical effective endpoint, substituting the family's implicit default
+// when raw is blank.
+func CanonicalFamilyEndpoint(family ConfigKeyFamily, raw string) string {
+	if canonical := canonicalProviderEndpoint(raw); canonical != "" {
+		return canonical
+	}
+	return defaultEndpointForFamily(family)
+}
+
+// isSameResolvedStoredKey compares a stored key against an explicit (apiKey,
+// baseURL) pair using resolved effective endpoints so an implicit family
+// endpoint never acts as a wildcard against a distinct explicit relay URL.
+func isSameResolvedStoredKey(family ConfigKeyFamily, fields map[string]any, apiKey, baseURL, observedDefault string) bool {
+	storedKey, _ := fields["api-key"].(string)
+	if strings.TrimSpace(storedKey) != strings.TrimSpace(apiKey) {
+		return false
+	}
+	resolve := func(raw string) string {
+		if canonical := canonicalProviderEndpoint(raw); canonical != "" {
+			return canonical
+		}
+		if observedDefault != "" {
+			return observedDefault
+		}
+		return defaultEndpointForFamily(family)
+	}
+	storedURL, _ := fields["base-url"].(string)
+	return resolve(storedURL) == resolve(baseURL)
 }
 
 func openAICompatStoredGroupMatchesLive(group map[string]any, live OpenAICompatibility) bool {
@@ -615,6 +688,7 @@ func openAICompatStoredGroupMatchesLive(group map[string]any, live OpenAICompati
 }
 
 // UpdateOpenAICompatibility writes the OpenAI-compatible providers as v8
+// UpdateOpenAICompatibility writes the edited OpenAI-compatible providers as v8
 // groups, one per provider.
 func (c *Client) UpdateOpenAICompatibility(ctx context.Context, entries []OpenAICompatibility) error {
 	change, err := OpenAICompatibilityChange(entries)
@@ -622,6 +696,38 @@ func (c *Client) UpdateOpenAICompatibility(ctx context.Context, entries []OpenAI
 		return err
 	}
 	return c.ApplyConfigChanges(WithBackupReason(ctx, BackupReasonProviderKeys), []ConfigChange{change})
+}
+
+// UpdateOpenAICompatibilityWithGuard writes the edited OpenAI-compatible
+// providers as v8 groups, invoking beforePatch(baseConfigVersion) immediately
+// before the CPA PATCH so callers can durably record a write-ahead intent bound
+// to the exact If-Match revision.
+func (c *Client) UpdateOpenAICompatibilityWithGuard(ctx context.Context, entries []OpenAICompatibility, beforePatch func(baseConfigVersion string) error) error {
+	ctx = WithBackupReason(ctx, BackupReasonProviderKeys)
+	stored, err := c.keepStoredConfig(ctx)
+	if err != nil {
+		return err
+	}
+	groups, err := openAICompatibilityGroups(entries)
+	if err != nil {
+		return err
+	}
+	if beforePatch != nil {
+		if err := beforePatch(storedConfigVersion(stored)); err != nil {
+			return err
+		}
+	}
+	return c.writeProviderGroups(ctx, stored, OPENAI_COMPATIBILITY_GROUPS_PATH, groups)
+}
+
+// StoredOpenAICompatibilityGroup converts one OpenAICompatibility value into
+// the exact stored v8 group map shape written to CPA.
+func StoredOpenAICompatibilityGroup(entry OpenAICompatibility) (StoredConfigKeyGroup, error) {
+	groups, err := openAICompatibilityGroups([]OpenAICompatibility{entry})
+	if err != nil || len(groups) == 0 {
+		return StoredConfigKeyGroup{}, err
+	}
+	return StoredConfigKeyGroupFromMap(groups[0]), nil
 }
 
 // OpenAICompatibilityChange is the change that writes the edited providers as

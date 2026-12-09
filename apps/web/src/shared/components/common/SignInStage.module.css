@@ -1,0 +1,67 @@
+/* The sign-in showcase: a signal field drawn on one canvas under the whole page (signalPainter.ts),
+   with the stage column as the place the mark stands and the hand can press. */
+
+.field {
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  pointer-events: none;
+  animation: field-enter 360ms var(--ease-out) backwards;
+}
+
+.stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* What the field reads its inks from: never seen, only measured. */
+.probes {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.ink-stream {
+  color: color-mix(in oklch, var(--fg) 85%, var(--accent));
+}
+
+.ink-accent {
+  color: var(--accent);
+}
+
+.ink-ring {
+  color: color-mix(in oklch, var(--fg) 62%, var(--accent));
+}
+
+.ink-alarm {
+  color: var(--danger);
+}
+
+/* On a light ground the particles are ink: a cool slate drawn from the accent rather than grey, so
+   the streams read as signal and not as scratches, and the ring as stipple and not as grit. The
+   reading keeps the accent tuned for ink. */
+:root[data-theme-mode='light'] {
+  .ink-stream {
+    color: color-mix(in oklch, var(--fg) 55%, var(--accent));
+  }
+
+  .ink-ring {
+    color: color-mix(in oklch, var(--fg) 72%, var(--accent));
+  }
+}
+
+@keyframes field-enter {
+  from { opacity: 0; }
+}
+
+:global(:root[data-reduced-motion='true']) {
+  .field {
+    animation: none;
+  }
+}

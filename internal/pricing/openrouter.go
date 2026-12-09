@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -51,6 +52,8 @@ type UpstreamModel struct {
 	Reasoning           *UpstreamReasoning `json:"reasoning,omitempty"`
 	KnowledgeCutoff     string             `json:"knowledge_cutoff,omitempty"`
 	HuggingFaceID       string             `json:"hugging_face_id,omitempty"`
+	EndpointProvider    string             `json:"endpoint_provider,omitempty"`
+	EndpointTag         string             `json:"endpoint_tag,omitempty"`
 	PromptPricePer1M    float64            `json:"prompt_price_per_1m"`
 	CompletionPer1M     float64            `json:"completion_price_per_1m"`
 	CacheReadPer1M      float64            `json:"cache_read_price_per_1m"`
@@ -72,7 +75,9 @@ func (m UpstreamModel) PriceFor(model, matchKind string, multiplier float64, syn
 	return ModelPrice{
 		Model: model, PromptPricePer1M: m.PromptPricePer1M, CompletionPer1M: m.CompletionPer1M,
 		CacheReadPer1M: m.CacheReadPer1M, CacheWritePer1M: m.CacheWritePer1M, PriceMultiplier: multiplier,
-		Tiers: tiers, Source: SourceOpenRouter, UpstreamID: m.ID, MatchKind: matchKind, SyncedAtMS: syncedAtMS,
+		Tiers: tiers, Source: SourceOpenRouter, UpstreamID: m.ID,
+		EndpointProvider: m.EndpointProvider, EndpointTag: m.EndpointTag,
+		MatchKind: matchKind, SyncedAtMS: syncedAtMS,
 	}
 }
 
@@ -81,19 +86,34 @@ type Fetcher interface {
 	Fetch(context.Context) (Catalog, error)
 }
 
-// OpenRouterClient fetches and decodes OpenRouter's model list. Production uses
-// the fixed HTTPS endpoint and its configured outbound transport.
+// EndpointFetcher resolves the model maker's own provider endpoint rate for one
+// OpenRouter model, so automatic pricing reads the maker's rate rather than a
+// reseller's. A model with no official endpoint keeps its catalog rate.
+type EndpointFetcher interface {
+	FetchModelEndpoints(context.Context, UpstreamModel) (UpstreamModel, bool, error)
+}
+
+// OpenRouterClient fetches and decodes OpenRouter's model list and the makers'
+// published list prices. Production uses the fixed HTTPS endpoints and the
+// configured outbound transport.
 type OpenRouterClient struct {
-	client  *http.Client
-	baseURL string
+	client       *http.Client
+	baseURL      string
+	listPriceURL string
 }
 
 func NewOpenRouterClient() *OpenRouterClient {
-	return &OpenRouterClient{client: &http.Client{Timeout: upstreamTimeout}, baseURL: OpenRouterModelsURL}
+	return &OpenRouterClient{
+		client: &http.Client{Timeout: upstreamTimeout}, baseURL: OpenRouterModelsURL,
+		listPriceURL: ListPriceURL,
+	}
 }
 
 func NewOpenRouterClientWithTransport(transport http.RoundTripper, baseURL string) *OpenRouterClient {
-	return &OpenRouterClient{client: &http.Client{Timeout: upstreamTimeout, Transport: transport}, baseURL: baseURL}
+	return &OpenRouterClient{
+		client: &http.Client{Timeout: upstreamTimeout, Transport: transport}, baseURL: baseURL,
+		listPriceURL: ListPriceURL,
+	}
 }
 
 // Fetch downloads and decodes the catalog. Any HTTP error, truncation or an
@@ -241,6 +261,59 @@ func DecodeReasoning(raw string) (*UpstreamReasoning, error) {
 	return &decoded, nil
 }
 
+type decodedRates struct {
+	prompt        float64
+	completion    float64
+	cacheRead     float64
+	cacheWrite    float64
+	hasCacheRead  bool
+	hasCacheWrite bool
+	tiers         []PriceTier
+}
+
+func decodePricingFields(pricingMap map[string]json.RawMessage, outputs []string) (decodedRates, bool) {
+	isImageOutput := len(outputs) == 1 && outputs[0] == "image"
+	// Other non-text modalities need their own pricing policy, not generic
+	// completion rates. Missing metadata keeps the legacy token policy.
+	if len(outputs) > 0 && !isImageOutput && !slices.Contains(outputs, "text") {
+		return decodedRates{}, false
+	}
+	completionKey := "completion"
+	// Only a pure image generator can use one image rate for all output.
+	// Mixed text/image models must retain their text completion rate.
+	if isImageOutput {
+		if _, ok := perMillion(pricingMap["image_output"]); ok {
+			completionKey = "image_output"
+		}
+	}
+	prompt, promptOK := perMillion(pricingMap["prompt"])
+	completion, completionOK := perMillion(pricingMap[completionKey])
+	if !promptOK || !completionOK {
+		return decodedRates{}, false
+	}
+	cacheRead, hasCacheRead := perMillion(pricingMap["input_cache_read"])
+	if !hasCacheRead {
+		cacheRead = prompt
+	}
+	cacheWrite, hasCacheWrite := perMillion(pricingMap["input_cache_write"])
+	if !hasCacheWrite {
+		cacheWrite = prompt
+	}
+	tiers := CanonicalTiers(decodeOverrides(pricingMap["overrides"], hasCacheRead, hasCacheWrite, completionKey))
+	if ValidateTiers(tiers) != nil {
+		tiers = nil
+	}
+	return decodedRates{
+		prompt:        prompt,
+		completion:    completion,
+		cacheRead:     cacheRead,
+		cacheWrite:    cacheWrite,
+		hasCacheRead:  hasCacheRead,
+		hasCacheWrite: hasCacheWrite,
+		tiers:         tiers,
+	}, true
+}
+
 // DecodeOpenRouter reduces OpenRouter's envelope to standard list prices.
 //
 // Skipped: variants (":free" is zero, ":batch" is a discount, the rest are
@@ -267,32 +340,9 @@ func DecodeOpenRouter(body []byte) ([]UpstreamModel, error) {
 			continue
 		}
 		outputs := normalizeStringList(entry.Architecture.OutputModalities)
-		isImageOutput := len(outputs) == 1 && outputs[0] == "image"
-		// Other non-text modalities need their own pricing policy, not generic
-		// completion rates. Missing metadata keeps the legacy token policy.
-		if len(outputs) > 0 && !isImageOutput && !slices.Contains(outputs, "text") {
+		rates, ok := decodePricingFields(entry.Pricing, outputs)
+		if !ok {
 			continue
-		}
-		completionKey := "completion"
-		// Only a pure image generator can use one image rate for all output.
-		// Mixed text/image models must retain their text completion rate.
-		if isImageOutput {
-			if _, ok := perMillion(entry.Pricing["image_output"]); ok {
-				completionKey = "image_output"
-			}
-		}
-		prompt, promptOK := perMillion(entry.Pricing["prompt"])
-		completion, completionOK := perMillion(entry.Pricing[completionKey])
-		if !promptOK || !completionOK {
-			continue
-		}
-		cacheRead, hasCacheRead := perMillion(entry.Pricing["input_cache_read"])
-		if !hasCacheRead {
-			cacheRead = prompt
-		}
-		cacheWrite, hasCacheWrite := perMillion(entry.Pricing["input_cache_write"])
-		if !hasCacheWrite {
-			cacheWrite = prompt
 		}
 		contextLength, _ := entry.ContextLength.Int64()
 		maxCompletionTokens, _ := entry.TopProvider.MaxCompletionTokens.Int64()
@@ -319,22 +369,20 @@ func DecodeOpenRouter(body []byte) ([]UpstreamModel, error) {
 			Reasoning:           reasoning,
 			KnowledgeCutoff:     strings.TrimSpace(entry.KnowledgeCutoff),
 			HuggingFaceID:       SanitizeHuggingFaceID(entry.HuggingFaceID),
-			PromptPricePer1M:    prompt,
-			CompletionPer1M:     completion,
-			CacheReadPer1M:      cacheRead,
-			CacheWritePer1M:     cacheWrite,
-		}
-		model.Tiers = CanonicalTiers(decodeOverrides(entry.Pricing["overrides"], hasCacheRead, hasCacheWrite, completionKey))
-		if ValidateTiers(model.Tiers) != nil {
-			model.Tiers = nil
+			PromptPricePer1M:    rates.prompt,
+			CompletionPer1M:     rates.completion,
+			CacheReadPer1M:      rates.cacheRead,
+			CacheWritePer1M:     rates.cacheWrite,
+			Tiers:               rates.tiers,
 		}
 		models = append(models, model)
 	}
 	return models, nil
 }
 
-// decodeOverrides keeps the two override kinds the request lock can evaluate —
-// a prompt-token threshold and a UTC time-of-day window — and drops any other.
+// decodeOverrides keeps the override kinds the request lock can evaluate —
+// a prompt-token threshold and a UTC time-of-day window (with optional utc_days) —
+// and drops any other.
 // A cache rate the base price inherited from the prompt rate is inherited from
 // the tier's own prompt rate too, so a doubled long-context prompt rate is not
 // paired with the base-tier cache rate. Output overrides use the base's selected
@@ -355,10 +403,23 @@ func decodeOverrides(raw json.RawMessage, hasCacheRead, hasCacheWrite bool, comp
 		if value, ok := integerField(override["min_prompt_tokens"]); ok && value > 0 {
 			tier.MinPromptTokens = value
 		}
-		start, hasStart := integerField(override["utc_start"])
-		end, hasEnd := integerField(override["utc_end"])
-		if hasStart && hasEnd {
+		days, ok := decodeUTCDays(override["utc_days"])
+		if !ok {
+			continue
+		}
+		tier.Weekdays = days
+		startRaw, endRaw := override["utc_start"], override["utc_end"]
+		if (startRaw != nil && string(startRaw) != "null") || (endRaw != nil && string(endRaw) != "null") {
+			start, hasStart := integerField(startRaw)
+			end, hasEnd := integerField(endRaw)
+			// Never widen a malformed time window to a whole-day or token-only rule.
+			if !hasStart || !hasEnd || start < 0 || start > 2359 || end < 0 || end > 2359 {
+				continue
+			}
 			startHHMM, endHHMM := int(start), int(end)
+			if startHHMM == endHHMM || !isValidHHMM(startHHMM) || !isValidHHMM(endHHMM) {
+				continue
+			}
 			tier.UTCStart, tier.UTCEnd = &startHHMM, &endHHMM
 		}
 		tier.PromptPricePer1M = optionalPerMillion(override["prompt"])
@@ -373,12 +434,45 @@ func decodeOverrides(raw json.RawMessage, hasCacheRead, hasCacheWrite bool, comp
 				tier.CacheWritePer1M = tier.PromptPricePer1M
 			}
 		}
-		if tier.MinPromptTokens == 0 && !tier.HasWindow() {
+		if !tier.hasCondition() {
 			continue
 		}
 		tiers = append(tiers, tier)
 	}
 	return tiers
+}
+
+func decodeUTCDays(raw json.RawMessage) ([]int, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, true
+	}
+	var names []string
+	if json.Unmarshal(raw, &names) != nil || len(names) == 0 || len(names) > 7 {
+		return nil, false
+	}
+	days := make([]int, 0, len(names))
+	for _, name := range names {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "monday", "mon":
+			days = append(days, 1)
+		case "tuesday", "tue":
+			days = append(days, 2)
+		case "wednesday", "wed":
+			days = append(days, 3)
+		case "thursday", "thu":
+			days = append(days, 4)
+		case "friday", "fri":
+			days = append(days, 5)
+		case "saturday", "sat":
+			days = append(days, 6)
+		case "sunday", "sun":
+			days = append(days, 7)
+		default:
+			return nil, false
+		}
+	}
+	return days, true
 }
 
 var perTokenToPerMillion = big.NewRat(1_000_000, 1)
@@ -395,6 +489,9 @@ func perMillion(raw json.RawMessage) (float64, bool) {
 		return 0, false
 	}
 	scaled, _ := value.Mul(value, perTokenToPerMillion).Float64()
+	if math.IsNaN(scaled) || math.IsInf(scaled, 0) {
+		return 0, false
+	}
 	return scaled, true
 }
 

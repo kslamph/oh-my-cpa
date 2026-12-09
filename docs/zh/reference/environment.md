@@ -37,11 +37,27 @@ Docker 容器仅能读取其 Compose `environment:` 段显式传入的变量。�
 | `OMCPA_VERSION` | 内嵌发布标签（未打标源码构建为 `v0.1.0-dev`） | 仅覆盖显示与 User-Agent 版本号，不改变程序功能 |
 | `OMCPA_LISTEN_ADDR` | `:8080` | 进程监听地址（原生模板默认 `127.0.0.1:8080`；Docker 桥接模式改宿主机端口请使用 `OMCPA_BIND`） |
 | `OMCPA_BASE_PATH` | `/` | 子路径前缀，默认挂在根路径 `/`；子路径会自动规范化并去掉末尾斜杠 |
-| `OMCPA_DEFAULT_LANGUAGE` | 未设置（跟随浏览器） | 为控制台设定全局默认语言：支持任意已注册的控制台语言 ID（如 `zh`、`en` 等，完整清单见 [`LANGUAGES`](../../../web/src/i18n/language.ts)）或 `auto`（跟随浏览器）；用户在浏览器内手动切换过语言后以用户选择为准，填写无效值会在启动时报错并列出受支持的语言 ID |
+| `OMCPA_DEFAULT_LANGUAGE` | 未设置（跟随浏览器） | 为控制台设定全局默认语言：支持任意已注册的控制台语言 ID（如 `zh`、`en` 等，完整清单见 [`LANGUAGES`](../../../apps/web/src/shared/i18n/language.ts)）或 `auto`（跟随浏览器）；用户在浏览器内手动切换过语言后以用户选择为准，填写无效值会在启动时报错并列出受支持的语言 ID |
 | `OMCPA_DATA_DIR` | `/data`（镜像）/ `./data`（二进制） | 保存 `oh-my-cpa.db` 的本地磁盘目录 |
+| `OMCPA_SQLITE_CACHE_SIZE_MB` | `32` | 单连接 SQLite 页缓存上限（MiB，`2`–`1024`），按工作集按需分配 |
+| `OMCPA_SQLITE_MMAP_SIZE_MB` | `0` | 可选的 SQLite 内存映射 I/O 上限（MiB，`0`–`2047`）；默认关闭以避免底层磁盘错误触发 `SIGBUS` |
 | `OMCPA_PUBLIC_URL` | 未设置 | 浏览器访问的完整来源地址；为 `https://` 时会话 Cookie 会带上 `Secure` 标记 |
 | `OMCPA_TRUSTED_PROXY_CIDRS` | 未设置 | 逗号分隔的受信任反向代理 CIDR，用于依据转发头识别客户端真实 IP 进行登录限流 |
 | `TZ` | 系统时区 | 服务器日历时区，详见[时区设置](../operate/time-zone.md) |
+
+## CPA 用量排行榜
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `OMCPA_RANKING_SERVICE_URL` | `https://ranking.router-for.ai` | 启动时读取的排行榜服务地址。未设置或留空均使用默认地址。公网地址须使用 HTTPS；回环地址和私有网络可使用 HTTP，此时直接连接，需在出站代理的排除列表中放行该地址。 |
+
+可在进程环境变量、原生部署的 `.env`，或 OMC 的 Compose `environment:`
+配置中设置。项目提供的 Compose 文件也会从 Compose 项目的 `.env` 传入该变量。
+修改后重启 OMC；容器部署需重新创建 OMC 容器。
+
+重启后，榜单会使用新地址。已有席位仍绑定原地址，地址不匹配时会暂停上报。
+如需加入新服务，在「参榜与同步管理」中重置本地绑定后重新参榜；
+如需保留原席位，恢复原地址即可。
 
 ## 网关连接
 

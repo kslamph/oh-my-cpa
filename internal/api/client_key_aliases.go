@@ -40,6 +40,9 @@ type ClientKeyUsageDTO struct {
 	Failed         int64  `json:"failed"`
 	TotalTokens    int64  `json:"total_tokens"`
 	LastUsedMS     int64  `json:"last_used_ms"`
+	// Buckets is the same traffic on the response's `bucket_ms` grid, ascending; only buckets
+	// that served a request are sent, so an absent bucket is an idle one.
+	Buckets []dashboardTrafficBucket `json:"buckets"`
 }
 
 func projectClientKeyAliasDTO(alias repository.ClientKeyAlias) ClientKeyAliasDTO {
@@ -63,12 +66,17 @@ func projectClientKeyAliasesDTO(aliases map[string]repository.ClientKeyAlias) ma
 func projectClientKeyUsageDTOs(usage []repository.ClientKeyUsage) []ClientKeyUsageDTO {
 	out := make([]ClientKeyUsageDTO, 0, len(usage))
 	for _, entry := range usage {
+		buckets := make([]dashboardTrafficBucket, 0, len(entry.Buckets))
+		for _, bucket := range entry.Buckets {
+			buckets = append(buckets, dashboardTrafficBucket{StartMS: bucket.StartMS, Total: bucket.Requests, Failure: bucket.Failed})
+		}
 		out = append(out, ClientKeyUsageDTO{
 			KeyFingerprint: entry.KeyFingerprint,
 			Requests:       entry.Requests,
 			Failed:         entry.Failed,
 			TotalTokens:    entry.TotalTokens,
 			LastUsedMS:     entry.LastUsedMS,
+			Buckets:        buckets,
 		})
 	}
 	return out
@@ -95,8 +103,11 @@ type ClientKeyAliasConflictResponseDTO struct {
 
 // ClientKeyUsageResponseDTO returns per-key usage aggregates for a dashboard time window.
 type ClientKeyUsageResponseDTO struct {
-	Window dashboardWindow     `json:"window"`
-	Usage  []ClientKeyUsageDTO `json:"usage"`
+	Window dashboardWindow `json:"window"`
+	// BucketMS is the activity grid each key's buckets sit on; zero when the buckets could not be
+	// read, in which case every key's buckets are empty rather than claiming an idle window.
+	BucketMS int64               `json:"bucket_ms"`
+	Usage    []ClientKeyUsageDTO `json:"usage"`
 }
 
 // listClientKeyAliases returns every stored alias for the instance.
@@ -221,7 +232,7 @@ func (h *Handler) putClientKeyAlias(writer http.ResponseWriter, request *http.Re
 // such date, and inventing one would be a fact the system does not have.
 //
 // @Summary Get per-key usage summary
-// @Description Return observed request counts and last-use timestamps grouped by client key fingerprint.
+// @Description Return observed request counts, last-use timestamps and per-bucket activity grouped by client key fingerprint.
 // @Tags ClientKeys
 // @Produce json
 // @Security CookieAuth
@@ -247,14 +258,22 @@ func (h *Handler) clientKeyUsage(writer http.ResponseWriter, request *http.Reque
 		writeError(writer, http.StatusBadRequest, windowErr)
 		return
 	}
-	usage, err := h.repo.ClientKeyUsage(request.Context(), defaultInstanceID(), window.FromMS, window.ToMS)
+	// Use the dashboard's activity grid so the key and provider strips align.
+	bucketMS := dashboardBucketWidthFor(time.Duration(window.ToMS-window.FromMS)*time.Millisecond, dashboardActivityBuckets).Milliseconds()
+	usage, err := h.repo.ClientKeyUsageWithBuckets(request.Context(), defaultInstanceID(), window.FromMS, window.ToMS, bucketMS)
 	if err != nil {
-		writeError(writer, http.StatusInternalServerError, "failed to read client key usage")
-		return
+		// A zero grid distinguishes unavailable buckets from an idle window.
+		bucketMS = 0
+		usage, err = h.repo.ClientKeyUsage(request.Context(), defaultInstanceID(), window.FromMS, window.ToMS)
+		if err != nil {
+			writeError(writer, http.StatusInternalServerError, "failed to read client key usage")
+			return
+		}
 	}
 	writeJSON(writer, http.StatusOK, ClientKeyUsageResponseDTO{
-		Window: window,
-		Usage:  projectClientKeyUsageDTOs(usage),
+		Window:   window,
+		BucketMS: bucketMS,
+		Usage:    projectClientKeyUsageDTOs(usage),
 	})
 }
 

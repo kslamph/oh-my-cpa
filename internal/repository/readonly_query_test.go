@@ -13,6 +13,7 @@ import (
 )
 
 func TestReadOnlyDSNPreservesAbsolutePaths(t *testing.T) {
+	t.Parallel()
 	for _, example := range []struct {
 		name, path, want string
 	}{
@@ -44,6 +45,7 @@ func TestReadOnlyDSNPreservesAbsolutePaths(t *testing.T) {
 }
 
 func TestReadOnlyPoolOpensTheSameFileAndRefusesWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, err := Open(ctx, filepath.Join(t.TempDir(), "query 数据 #100%.db"))
 	if err != nil {
@@ -110,6 +112,7 @@ func queryCode(err error) string {
 // Every table a migration creates is a decision: readable (with its hidden columns named) or
 // hidden with a reason. A new table fails here until someone makes that decision.
 func TestEveryTableIsClassifiedForOperatorQueries(t *testing.T) {
+	t.Parallel()
 	repo := queryTestRepository(t)
 	rows, err := repo.SQL().Query(`SELECT name FROM sqlite_schema WHERE type = 'table'`)
 	if err != nil {
@@ -147,6 +150,7 @@ func TestEveryTableIsClassifiedForOperatorQueries(t *testing.T) {
 }
 
 func TestReadOnlyQueryRefusesWhatItMustNotRead(t *testing.T) {
+	t.Parallel()
 	repo := queryTestRepository(t)
 	ctx := context.Background()
 	for _, statement := range []string{
@@ -191,6 +195,7 @@ func TestReadOnlyQueryRefusesWhatItMustNotRead(t *testing.T) {
 }
 
 func TestReadOnlyQueryReadsBoundedAndMasked(t *testing.T) {
+	t.Parallel()
 	repo := queryTestRepository(t)
 	ctx := context.Background()
 	if _, err := repo.SQL().Exec(`INSERT INTO pricing_channels (channel, multiplier, note, updated_at_ms) VALUES
@@ -231,6 +236,7 @@ func TestReadOnlyQueryReadsBoundedAndMasked(t *testing.T) {
 // ORDER BY ... LIMIT, UNION, DISTINCT and recursive CTEs fill SQLite's own scratch b-trees with
 // row writes; those must not be mistaken for writes to a table.
 func TestReadOnlyQueryAllowsScratchTableShapes(t *testing.T) {
+	t.Parallel()
 	repo := queryTestRepository(t)
 	ctx := context.Background()
 	if _, err := repo.SQL().Exec(`INSERT INTO pricing_channels (channel, multiplier, note, updated_at_ms) VALUES
@@ -254,6 +260,7 @@ func TestReadOnlyQueryAllowsScratchTableShapes(t *testing.T) {
 // An index on a redacted column would let a WHERE seek answer yes or no about the hidden value
 // without any column read, so no migration may create one, and a query may not open one.
 func TestRedactedColumnsAreNeverIndexed(t *testing.T) {
+	t.Parallel()
 	repo := queryTestRepository(t)
 	ctx := context.Background()
 	conn, err := repo.readOnlyConn(ctx)
@@ -310,6 +317,7 @@ func TestRedactedColumnsAreNeverIndexed(t *testing.T) {
 }
 
 func TestReadOnlyQueryMasksErrorsAndURLCredentials(t *testing.T) {
+	t.Parallel()
 	repo := queryTestRepository(t)
 	ctx := context.Background()
 	if _, err := repo.SQL().Exec(`INSERT INTO pricing_channels (channel, multiplier, note, updated_at_ms) VALUES
@@ -327,6 +335,7 @@ func TestReadOnlyQueryMasksErrorsAndURLCredentials(t *testing.T) {
 }
 
 func TestReadOnlyQueryStopsAtItsTimeLimit(t *testing.T) {
+	t.Parallel()
 	repo := queryTestRepository(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -337,6 +346,7 @@ func TestReadOnlyQueryStopsAtItsTimeLimit(t *testing.T) {
 }
 
 func TestSingleSelectFindsTheRealStatementBoundary(t *testing.T) {
+	t.Parallel()
 	for statement, isAccepted := range map[string]bool{
 		`SELECT ';' AS semicolon`:                              true,
 		`SELECT "a;b" FROM usage_events;`:                      true,
@@ -355,5 +365,68 @@ func TestSingleSelectFindsTheRealStatementBoundary(t *testing.T) {
 		if (err == nil) != isAccepted {
 			t.Errorf("%q: %v", statement, err)
 		}
+	}
+}
+
+// TestReadOnlyQueryStaysSafeAfterPlannerOptimization verifies that running
+// bounded PRAGMA optimize populates sqlite_stat1 without populating sqlite_stat4,
+// keeps every sqlite_schema table classified, refuses reads of sqlite_stat*,
+// and leaves ordinary read-only SELECT queries working cleanly.
+func TestReadOnlyQueryStaysSafeAfterPlannerOptimization(t *testing.T) {
+	t.Parallel()
+	repo := queryTestRepository(t)
+	ctx := context.Background()
+	if _, err := repo.SQL().ExecContext(ctx, `INSERT INTO cpa_instances
+		(id, name, base_url, usage_addr, management_key_ciphertext, management_key_nonce, status, created_at, updated_at)
+		VALUES ('default', 'Default', 'http://localhost', 'localhost', x'00', x'00', 'ok', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.SQL().ExecContext(ctx, `INSERT INTO usage_events
+		(instance_id, event_key, api_group_key, model, timestamp_ms, created_at_ms)
+		VALUES ('default', 'opt-1', 'group-1', 'gpt-5', 1700000000000, 1700000000000),
+		       ('default', 'opt-2', 'group-1', 'claude-sonnet', 1700000001000, 1700000001000)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.OptimizeQueryPlanner(ctx, true); err != nil {
+		t.Fatalf("optimize query planner: %v", err)
+	}
+
+	var stat1Count, stat4Count int
+	if err := repo.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'usage_events'`).Scan(&stat1Count); err != nil || stat1Count == 0 {
+		t.Fatalf("sqlite_stat1 usage_events rows = %d (err=%v), want > 0", stat1Count, err)
+	}
+	if err := repo.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat4`).Scan(&stat4Count); err == nil && stat4Count != 0 {
+		t.Fatalf("sqlite_stat4 rows = %d, want 0 under bounded analysis_limit", stat4Count)
+	}
+
+	rows, err := repo.SQL().QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type = 'table'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		_, isReadable := QUERY_READABLE_TABLES[name]
+		_, isHidden := QUERY_HIDDEN_TABLES[name]
+		if isReadable == isHidden {
+			t.Errorf("post-optimize table %s must be in exactly one of QUERY_READABLE_TABLES and QUERY_HIDDEN_TABLES", name)
+		}
+	}
+
+	for _, forbidden := range []string{
+		`SELECT * FROM sqlite_stat1`,
+		`SELECT * FROM sqlite_stat4`,
+	} {
+		if _, err := repo.ReadOnlyQuery(ctx, forbidden, 10); queryCode(err) != "query_forbidden" {
+			t.Errorf("%s error = %v, want query_forbidden", forbidden, err)
+		}
+	}
+
+	result, err := repo.ReadOnlyQuery(ctx, `SELECT model FROM usage_events WHERE instance_id = 'default' ORDER BY timestamp_ms DESC`, 10)
+	if err != nil || len(result.Rows) != 2 {
+		t.Fatalf("ordinary ReadOnlyQuery after optimize = %+v, err = %v", result, err)
 	}
 }

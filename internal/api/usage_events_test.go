@@ -17,9 +17,11 @@ import (
 	"github.com/oh-my-cpa/oh-my-cpa/internal/repository"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/security"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/usage"
+	"github.com/oh-my-cpa/oh-my-cpa/internal/usage/ingest"
 )
 
 func TestUsageEventsSurfaceCostUSD(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, nil)
 	ctx := context.Background()
 	// Seed model prices: $2/1M prompt, $10/1M completion, multiplier 1.5
@@ -149,7 +151,109 @@ func TestUsageEventsSurfaceCostUSD(t *testing.T) {
 	}
 }
 
+func TestUsageEventPluginMeterFromInboxToListAndDetail(t *testing.T) {
+	t.Parallel()
+	client, baseURL, repo := startDashboardTestServer(t, nil)
+	ctx := context.Background()
+	if err := repo.UpsertModelPrices(ctx, []pricing.ModelPrice{
+		{Model: "fixture-priced-model", PromptPricePer1M: 2, PriceMultiplier: 1, Source: pricing.SourceManual},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	payload := func(id, executorType, value string, stream bool) string {
+		measurement := ""
+		if value != "" {
+			measurement = fmt.Sprintf(`,"measurements":[{"name":"omc-workbuddy-oauth:credits","unit":"credits","value":%s}]`, value)
+		}
+		return fmt.Sprintf(`{"request_id":%q,"timestamp":%q,"provider":"workbuddy","executor_type":%q,"stream":%t,"model":"fixture-priced-model","tokens":{"input_tokens":1000000,"total_tokens":1000000}%s}`,
+			id, now.Format(time.RFC3339Nano), executorType, stream, measurement)
+	}
+	const workbuddy = "plugin:omc-workbuddy-oauth"
+	raw := []string{
+		payload("fraction", workbuddy, "0.01", true),
+		payload("zero", workbuddy, "0", false),
+		payload("legacy", workbuddy, "", false),
+		payload("same-provider-other-plugin", "plugin:other-workbuddy", "0.01", false),
+		payload("same-provider-no-executor", "", "", false),
+	}
+	if _, err := repo.AppendUsageInbox(ctx, "default", "http_pull", raw, now); err != nil {
+		t.Fatal(err)
+	}
+	processor, err := ingest.NewProcessor(repo, nil, 10, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := processor.ProcessOnce(ctx); err != nil || n != len(raw) {
+		t.Fatalf("processed = %d, err = %v", n, err)
+	}
+
+	get := func(path string, dest any) {
+		t.Helper()
+		resp, err := client.Get(baseURL + "/omc/api/v1/usage/events" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: %d", path, resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantValues := map[string]string{
+		"fraction": "0.01", "zero": "0", "legacy": "",
+		"same-provider-other-plugin": "unsupported", "same-provider-no-executor": "unsupported",
+	}
+	var page struct {
+		Items []struct {
+			usageEventResponse
+			Plugin     json.RawMessage `json:"plugin_usage"`
+			Structured json.RawMessage `json:"structured_usage"`
+		} `json:"items"`
+	}
+	get("", &page)
+	if len(page.Items) != len(wantValues) {
+		t.Fatalf("listed %d items, want %d", len(page.Items), len(wantValues))
+	}
+	for _, item := range page.Items {
+		want, ok := wantValues[item.RequestID]
+		if !ok || item.CostUSD == nil || *item.CostUSD != 2 || item.Tokens.Total != 1_000_000 || len(item.Structured) != 0 {
+			t.Fatalf("unexpected list row: %+v", item)
+		}
+		var detail struct {
+			Event struct {
+				usageEventResponse
+				Plugin json.RawMessage `json:"plugin_usage"`
+			} `json:"event"`
+		}
+		get(fmt.Sprintf("/%d", item.ID), &detail)
+		var listMeter, detailMeter map[string]json.RawMessage
+		if want == "unsupported" {
+			if len(item.Plugin) != 0 || len(detail.Event.Plugin) != 0 {
+				t.Fatalf("%s: unrelated execution got a meter", item.RequestID)
+			}
+			continue
+		}
+		if err := json.Unmarshal(item.Plugin, &listMeter); err != nil {
+			t.Fatalf("%s: decoding list meter: %v", item.RequestID, err)
+		}
+		if err := json.Unmarshal(detail.Event.Plugin, &detailMeter); err != nil {
+			t.Fatalf("%s: decoding detail meter: %v", item.RequestID, err)
+		}
+		if !reflect.DeepEqual(listMeter, detailMeter) ||
+			string(listMeter["plugin_id"]) != `"omc-workbuddy-oauth"` ||
+			string(listMeter["name"]) != `"omc-workbuddy-oauth:credits"` ||
+			string(listMeter["unit"]) != `"credits"` || string(listMeter["value"]) != want ||
+			detail.Event.CostUSD == nil || *detail.Event.CostUSD != 2 {
+			t.Fatalf("%s: list=%s detail=%s want value=%q", item.RequestID, item.Plugin, detail.Event.Plugin, want)
+		}
+	}
+}
+
 func TestUsageEventsListFilterAndCursor(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, nil)
 	now := time.Now().UTC()
 	seedEvents(t, repo, now, []repository.UsageDecoded{
@@ -238,6 +342,7 @@ func TestUsageEventsListFilterAndCursor(t *testing.T) {
 // recorded since the reader stopped following. It is a request-time-ordered list
 // whose arrivals can sort anywhere, so the count cannot be derived from the page.
 func TestUsageEventsArrivalCount(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, nil)
 	now := time.Now().UTC()
 	seedEvents(t, repo, now, []repository.UsageDecoded{
@@ -290,6 +395,7 @@ func TestUsageEventsArrivalCount(t *testing.T) {
 // single-record detail where diagnosis actually needs them. The user agent is
 // list-safe because ingestion minimizes it to a product label before storage.
 func TestUsageEventListOmitsDiagnosticFields(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, nil)
 	now := time.Now().UTC()
 	event := eventFor("private-scope", now.Add(-time.Minute), usage.TokenStats{TotalTokens: 4}, false)
@@ -358,6 +464,7 @@ func TestUsageEventListOmitsDiagnosticFields(t *testing.T) {
 }
 
 func TestUsageEventListPreservesExplicitNonStreamingFlag(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, nil)
 	now := time.Now().UTC()
 	stream := false
@@ -403,6 +510,7 @@ func TestUsageEventListPreservesExplicitNonStreamingFlag(t *testing.T) {
 }
 
 func TestUsageEventsRejectBadLimits(t *testing.T) {
+	t.Parallel()
 	client, baseURL, _ := startDashboardTestServer(t, nil)
 	for _, suffix := range []string{
 		"limit=0", "limit=-5", "limit=abc", "result=maybe",
@@ -416,6 +524,7 @@ func TestUsageEventsRejectBadLimits(t *testing.T) {
 }
 
 func TestUsageEventsAcceptAFieldPattern(t *testing.T) {
+	t.Parallel()
 	client, baseURL, _ := startDashboardTestServer(t, nil)
 	// The pattern keeps its own colons and anchors; only the first colon separates it from the field.
 	response, payload := getJSON(t, client, baseURL+"/omc/api/v1/usage/events?preset=24h&regex="+url.QueryEscape(`model:^(?i)no-such:model$`))
@@ -434,6 +543,7 @@ func TestUsageEventsAcceptAFieldPattern(t *testing.T) {
 }
 
 func TestUsageEventDetailIncludesCorrelatedErrors(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, nil)
 	now := time.Now().UTC()
 	seedEvents(t, repo, now, []repository.UsageDecoded{
@@ -480,6 +590,7 @@ func TestUsageEventDetailIncludesCorrelatedErrors(t *testing.T) {
 }
 
 func TestUsageEventDetailNotFound(t *testing.T) {
+	t.Parallel()
 	client, baseURL, _ := startDashboardTestServer(t, nil)
 	response, payload := getJSON(t, client, baseURL+"/omc/api/v1/usage/events/999999")
 	if response.StatusCode != http.StatusNotFound {
@@ -492,6 +603,7 @@ func TestUsageEventDetailNotFound(t *testing.T) {
 }
 
 func TestUsageEventRequestLogProxiedFromCPA(t *testing.T) {
+	t.Parallel()
 	var requested atomic.Value
 	requested.Store("")
 	client, baseURL, repo := startDashboardTestServer(t, func(writer http.ResponseWriter, request *http.Request) {
@@ -535,6 +647,7 @@ func TestUsageEventRequestLogProxiedFromCPA(t *testing.T) {
 }
 
 func TestUsageEventRequestLogMapsCPAGaps(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, func(writer http.ResponseWriter, request *http.Request) {
 		// CPA answers 404 for an unknown log: that is a capability/lookup miss,
 		// not an empty file, and must not be rendered as success.
@@ -562,6 +675,7 @@ func TestUsageEventRequestLogMapsCPAGaps(t *testing.T) {
 // The list names the status a failure ended with; the upstream body can quote
 // account detail, so only the single-record view carries it.
 func TestUsageEventFailureDetailStaysOnTheDetailView(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, nil)
 	now := time.Now().UTC()
 	event := eventFor("overloaded", now.Add(-time.Minute), usage.TokenStats{}, true)
@@ -633,6 +747,7 @@ func TestUsageEventFailureDetailStaysOnTheDetailView(t *testing.T) {
 }
 
 func TestUsageEventDetailFailureClassificationAllowlist(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		code usage.FailureCode
 		want usage.FailureCode
@@ -659,6 +774,7 @@ func TestUsageEventDetailFailureClassificationAllowlist(t *testing.T) {
 }
 
 func TestUsageEventRequestLogRejectsTraversalIDs(t *testing.T) {
+	t.Parallel()
 	client, baseURL, _ := startDashboardTestServer(t, nil)
 	// The path parameter is numeric, so a traversal payload cannot even route
 	// here; and an unknown id must not reach CPA with a fabricated path.
@@ -671,6 +787,7 @@ func TestUsageEventRequestLogRejectsTraversalIDs(t *testing.T) {
 }
 
 func TestUsageFacetsListOnlyPresentValues(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, nil)
 	now := time.Now().UTC()
 	event := eventFor("f1", now.Add(-time.Minute), usage.TokenStats{TotalTokens: 1}, false)
@@ -709,6 +826,7 @@ func TestUsageFacetsListOnlyPresentValues(t *testing.T) {
 }
 
 func TestUsageEndpointsRequireSession(t *testing.T) {
+	t.Parallel()
 	_, baseURL, _ := startDashboardTestServer(t, nil)
 	for _, path := range []string{
 		"/omc/api/v1/management/dashboard",
@@ -738,6 +856,7 @@ func TestUsageEndpointsRequireSession(t *testing.T) {
 }
 
 func TestSanitizeLogNameCannotBreakHeader(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{`a"b`, "x\r\nY: z", "../../etc/passwd", "   ", "🙂🙂", strings.Repeat("a", 300)} {
 		name := sanitizeLogName(raw)
 		if strings.ContainsAny(name, "\r\n\"") {
@@ -758,6 +877,7 @@ func TestSanitizeLogNameCannotBreakHeader(t *testing.T) {
 // when the chain was not truncated at ingestion. A peer the gateway accepted directly
 // is the caller already and stays untouched, and an absent address stays JSON null.
 func TestUsageEventDetailNamesTheCallerBehindTheTunnel(t *testing.T) {
+	t.Parallel()
 	client, baseURL, repo := startDashboardTestServer(t, nil)
 	now := time.Now().UTC()
 

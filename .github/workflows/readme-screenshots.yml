@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 env:
   CGO_ENABLED: '0'
@@ -30,16 +31,23 @@ jobs:
         uses: ./.github/actions/setup-go
       - name: Set up JavaScript workspace
         uses: ./.github/actions/setup-node
+      - name: Install Simplified Chinese font for the Chinese screenshots
+        run: |
+          if fc-list :lang=zh | grep -q .; then
+            exit 0
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Cache Playwright Chromium
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/tools-versions.json') }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/verify/tools-versions.json') }}
       - name: Prepare Chromium, embedded SPA, and demo server binary
         run: |
           set -o pipefail
           install_log="$(mktemp)"
-          node scripts/install-chromium.mjs >"${install_log}" 2>&1 &
+          node scripts/verify/install-chromium.mjs >"${install_log}" 2>&1 &
           install_pid=$!
           build_status=0
           pnpm build || build_status=$?
@@ -100,10 +108,11 @@ jobs:
           body="Automated README screenshot refresh generated from \`main\` (${source_sha}) using \`pnpm readme:screenshots\`."
           if [ -n "$existing_pr" ]; then
             pr_number="$existing_pr"
-            gh pr edit "$pr_number" --repo "$GITHUB_REPOSITORY" --title "chore(docs): refresh README screenshots" --body "$body"
+            gh pr edit "$pr_number" --repo "$GITHUB_REPOSITORY" --title "chore(docs): refresh README screenshots" --body "$body" --add-label chore
           else
             pr_url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
               --title "chore(docs): refresh README screenshots" \
+              --label chore \
               --body "$body")"
             pr_number="${pr_url##*/}"
           fi

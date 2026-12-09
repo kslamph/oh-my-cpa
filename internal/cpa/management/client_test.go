@@ -14,6 +14,7 @@ import (
 )
 
 func TestClientUsesManagementAuthorizationAndDecodesResponses(t *testing.T) {
+	t.Parallel()
 	const key = "management-secret"
 	server := newV8Server(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/v0/management/codex-api-key" {
@@ -45,6 +46,7 @@ func TestClientUsesManagementAuthorizationAndDecodesResponses(t *testing.T) {
 }
 
 func TestClientAuthFilesDecodesV7ObservationsAndMetadata(t *testing.T) {
+	t.Parallel()
 	const key = "management-secret"
 	server := newV8Server(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/v8/management/credentials" {
@@ -75,7 +77,43 @@ func TestClientAuthFilesDecodesV7ObservationsAndMetadata(t *testing.T) {
 	}
 }
 
+func TestClientAuthFilesDecodesOptionalClaudePlanMetadata(t *testing.T) {
+	t.Parallel()
+	server := newV8Server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v8/management/credentials" {
+			t.Errorf("request path = %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"files":[
+			{"provider":"claude","organization_type":"claude_team","rate_limit_tier":"default_claude_max_5x"},
+			{"type":"claude","rate_limit_tier":"default_claude_max_20x"},
+			{"provider":"claude","organization_type":{},"rate_limit_tier":null},
+			{"provider":"claude"}
+		]}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "test-key", time.Second, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.AuthFiles(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{{"claude_team", "default_claude_max_5x"}, {"", "default_claude_max_20x"}, {}, {}}
+	if len(res.Files) != len(want) {
+		t.Fatalf("files = %d, want %d", len(res.Files), len(want))
+	}
+	for i, file := range res.Files {
+		if got := [2]string{file.OrganizationType, file.RateLimitTier}; got != want[i] {
+			t.Errorf("file %d plan fields = %q, want %q", i, got, want[i])
+		}
+	}
+}
+
 func TestClientAuthFilesToleratesUnexpectedTimeFieldShapes(t *testing.T) {
+	t.Parallel()
 	server := newV8Server(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		_, _ = writer.Write([]byte(`{"files":[
 			{"name":"rfc3339.json","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z","last_refresh":"2026-01-03T00:00:00Z"},
@@ -111,6 +149,7 @@ func TestClientAuthFilesToleratesUnexpectedTimeFieldShapes(t *testing.T) {
 }
 
 func TestClientAuthFileMutationsUseFixedEndpoints(t *testing.T) {
+	t.Parallel()
 	type observation struct {
 		method   string
 		path     string
@@ -188,6 +227,7 @@ func TestClientAuthFileMutationsUseFixedEndpoints(t *testing.T) {
 }
 
 func TestClientDoesNotLeakKeyInHTTPError(t *testing.T) {
+	t.Parallel()
 	const key = "management-secret"
 	server := newV8Server(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.WriteHeader(http.StatusUnauthorized)
@@ -214,6 +254,7 @@ func TestClientDoesNotLeakKeyInHTTPError(t *testing.T) {
 }
 
 func TestClientApiCall(t *testing.T) {
+	t.Parallel()
 	const key = "management-secret"
 	server := newV8Server(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/v8/management/requests/api-call" {
@@ -252,6 +293,7 @@ func TestClientApiCall(t *testing.T) {
 }
 
 func TestClientApiCallNormalizedBody(t *testing.T) {
+	t.Parallel()
 	// 1. JSON object shape
 	respObj := ApiCallResponse{
 		StatusCode: 200,
@@ -274,6 +316,7 @@ func TestClientApiCallNormalizedBody(t *testing.T) {
 }
 
 func TestNewClientValidatesURLAndKey(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		base string
@@ -293,6 +336,7 @@ func TestNewClientValidatesURLAndKey(t *testing.T) {
 }
 
 func TestListAllConfiguredModels(t *testing.T) {
+	t.Parallel()
 	server := newV8Server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -366,6 +410,7 @@ func TestListAllConfiguredModels(t *testing.T) {
 // providers that happened to answer would prune the rates of the ones that did not
 // - and the refusal has to keep the original failures reachable for `errors.As`.
 func TestConfiguredModelCatalogKeepsItsFailuresTypeable(t *testing.T) {
+	t.Parallel()
 	// Everything answers, so the aggregate carries exactly the one failure under
 	// test rather than a pile of unrelated ones.
 	newGateway := func(status int) *httptest.Server {
@@ -439,6 +484,7 @@ func TestConfiguredModelCatalogKeepsItsFailuresTypeable(t *testing.T) {
 }
 
 func TestPricingEndpointHostDoesNotCarryCredentials(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct{ input, want string }{
 		{"https://ignored:ignored@api.deepseek.example.test:8443/v1?token=ignored", "api.deepseek.example.test"},
 		{"https://api.example.test/v1", "api.example.test"},
@@ -451,6 +497,7 @@ func TestPricingEndpointHostDoesNotCarryCredentials(t *testing.T) {
 }
 
 func TestConfiguredModelRoutesRetainPrefixesAndAliases(t *testing.T) {
+	t.Parallel()
 	routes := configuredModelRoutes([]ModelAlias{{Name: " gpt-5 ", Alias: " fast "}, {Name: "claude-sonnet"}, {Alias: "invalid"}}, "team")
 	if len(routes) != 2 || routes[0].UpstreamModel != "gpt-5" || routes[0].CallPoint != "team/fast" || routes[1].CallPoint != "team/claude-sonnet" {
 		t.Fatalf("routes = %#v", routes)
@@ -458,6 +505,7 @@ func TestConfiguredModelRoutesRetainPrefixesAndAliases(t *testing.T) {
 }
 
 func TestServerIDReadsEndpointNormalizesAndFallsBackToHeader(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		raw  string
 		want string
@@ -535,6 +583,7 @@ func TestServerIDReadsEndpointNormalizesAndFallsBackToHeader(t *testing.T) {
 }
 
 func TestAuthFileIDTokenDecodesRawJWTAndNestedOpenAIClaims(t *testing.T) {
+	t.Parallel()
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{
 		"email":"owner@example.test",
@@ -562,5 +611,89 @@ func TestAuthFileIDTokenDecodesRawJWTAndNestedOpenAIClaims(t *testing.T) {
 	malformed := AuthFile{IDToken: json.RawMessage(`"not-a-jwt"`)}
 	if got := malformed.CodexChatgptAccountID(); got != "" {
 		t.Fatalf("malformed id_token account id = %q, want empty", got)
+	}
+}
+
+func TestReleaseSessionAffinityClientContract(t *testing.T) {
+	t.Parallel()
+	var seenMethod, seenPath, seenQuery string
+	var status int
+	var responseBody string
+
+	server := newV8Server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenMethod = r.Method
+		seenPath = r.URL.Path
+		seenQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(responseBody))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL, "secret", time.Second, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Rejects empty and mutually exclusive selectors without contacting CPA.
+	for _, invalid := range []SessionAffinityReleaseSelector{
+		{},
+		{SessionID: "sess-1", AuthIndex: "idx-1"},
+		{SessionID: "sess-1", Name: "cred.json"},
+	} {
+		if _, err := client.ReleaseSessionAffinity(context.Background(), invalid); !errors.Is(err, ErrInvalidSessionAffinitySelector) {
+			t.Fatalf("selector %+v: got err=%v, want ErrInvalidSessionAffinitySelector", invalid, err)
+		}
+	}
+
+	// Releases a single session_id.
+	status = http.StatusOK
+	responseBody = `{"status":"ok","session_id":"sess-42","removed":2,"cache_removed":1,"lcp_removed":1,"active":true}`
+	res, err := client.ReleaseSessionAffinity(context.Background(), SessionAffinityReleaseSelector{SessionID: " sess-42 "})
+	if err != nil {
+		t.Fatalf("session_id release: %v", err)
+	}
+	if seenMethod != http.MethodDelete || seenPath != "/v8/management/routing/session-affinity" || seenQuery != "session_id=sess-42" {
+		t.Fatalf("request = %s %s?%s", seenMethod, seenPath, seenQuery)
+	}
+	if res.SessionID != "sess-42" || res.Removed != 2 || res.CacheRemoved != 1 || res.LCPRemoved != 1 || !res.Active {
+		t.Fatalf("result = %+v", res)
+	}
+
+	// Releases all bindings for a credential by auth_index and name.
+	responseBody = `{"status":"ok","auth_index":"idx-7","removed":5,"cache_removed":3,"lcp_removed":2,"active":true}`
+	res, err = client.ReleaseSessionAffinity(context.Background(), SessionAffinityReleaseSelector{AuthIndex: "idx-7", Name: "codex.json"})
+	if err != nil {
+		t.Fatalf("credential release: %v", err)
+	}
+	if seenQuery != "auth_index=idx-7&name=codex.json" || res.AuthIndex != "idx-7" || res.Removed != 5 {
+		t.Fatalf("query=%q result=%+v", seenQuery, res)
+	}
+
+	// Distinguishes CPA's 404 "auth not found" from an older CPA missing the route.
+	status = http.StatusNotFound
+	responseBody = `{"error":"auth not found"}`
+	if _, err := client.ReleaseSessionAffinity(context.Background(), SessionAffinityReleaseSelector{AuthIndex: "missing"}); !errors.Is(err, ErrSessionAffinityCredentialNotFound) {
+		t.Fatalf("unknown credential err = %v, want ErrSessionAffinityCredentialNotFound", err)
+	}
+
+	// Plain-text 404 or 405/501 on older CPA builds stays a missing capability.
+	for _, tc := range []struct {
+		name     string
+		code     int
+		body     string
+		selector SessionAffinityReleaseSelector
+	}{
+		{"plain_404_credential", http.StatusNotFound, "404 page not found", SessionAffinityReleaseSelector{AuthIndex: "idx-7"}},
+		{"json_404_session", http.StatusNotFound, `{"error":"not_found"}`, SessionAffinityReleaseSelector{SessionID: "sess-1"}},
+		{"method_not_allowed", http.StatusMethodNotAllowed, "", SessionAffinityReleaseSelector{AuthIndex: "idx-7"}},
+		{"not_implemented", http.StatusNotImplemented, "", SessionAffinityReleaseSelector{SessionID: "sess-1"}},
+	} {
+		status = tc.code
+		responseBody = tc.body
+		_, err := client.ReleaseSessionAffinity(context.Background(), tc.selector)
+		if !IsMissingCapability(err) || errors.Is(err, ErrSessionAffinityCredentialNotFound) {
+			t.Fatalf("%s: err = %v, want IsMissingCapability=true", tc.name, err)
+		}
 	}
 }

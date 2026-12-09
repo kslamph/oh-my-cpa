@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 )
 
 func TestClassifyStatement(t *testing.T) {
+	t.Parallel()
 	// Every string that must pass the gate. The table is the classifier's contract: a
 	// write that appears here as a read would be a hole, and the conservative bias means
 	// several of these are reads that are gated anyway.
@@ -87,6 +89,7 @@ func TestClassifyStatement(t *testing.T) {
 // and then succeed, never fail. A failing write here is not a slow request - the
 // usage collector treats it as fatal and the process exits.
 func TestWriteGateSerialisesMaintenanceAgainstWriters(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 
@@ -146,6 +149,7 @@ func TestWriteGateSerialisesMaintenanceAgainstWriters(t *testing.T) {
 // Without it one VACUUM would pin every HTTP handler that touched the database
 // until it finished, past the server's own write timeout.
 func TestQueuedWriterAbandonsItsWaitWhenCancelled(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 
@@ -181,6 +185,7 @@ func TestQueuedWriterAbandonsItsWaitWhenCancelled(t *testing.T) {
 // acquisition while the grant stands - leaks the shared side permanently and
 // stalls every later writer, including maintenance.
 func TestCancelledWaiterDoesNotStealAGrant(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 	gate := database.writeGate
@@ -219,6 +224,7 @@ func TestCancelledWaiterDoesNotStealAGrant(t *testing.T) {
 // TestSecondMaintenanceJobIsRefused pins that exclusivity is real even if a caller
 // bypasses the service's own single-flight lock.
 func TestSecondMaintenanceJobIsRefused(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 	gate := database.writeGate
@@ -237,6 +243,7 @@ func TestSecondMaintenanceJobIsRefused(t *testing.T) {
 // classification: a read must keep working while maintenance holds exclusivity,
 // otherwise a long VACUUM would look like a frozen console.
 func TestReadsDoNotQueueBehindMaintenance(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 
@@ -283,6 +290,7 @@ func TestReadsDoNotQueueBehindMaintenance(t *testing.T) {
 // connection whose gate it already holds. Without this exemption it would queue
 // behind the shared side it owns and deadlock.
 func TestMaintenanceContextRunsUngatedOnItsOwnConnection(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 
@@ -335,6 +343,7 @@ func TestMaintenanceContextRunsUngatedOnItsOwnConnection(t *testing.T) {
 // gate released per statement would let maintenance in while the file was still
 // write-locked - the SQLITE_BUSY the gate exists to prevent.
 func TestTransactionHoldsTheGateUntilItEnds(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 
@@ -385,6 +394,7 @@ func TestTransactionHoldsTheGateUntilItEnds(t *testing.T) {
 // so such a transaction can still write. A gate that trusted the flag would have a hole
 // shaped exactly like the path it is protecting.
 func TestReadOnlyTransactionStillPassesTheGate(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 
@@ -420,11 +430,28 @@ func TestReadOnlyTransactionStillPassesTheGate(t *testing.T) {
 	}
 }
 
+func waitForQueuedWaiters(t *testing.T, gate *writeGate, wantWriters, wantMaintenance int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		writers, maintenance := gate.queuedCounts()
+		if writers >= wantWriters && maintenance >= wantMaintenance {
+			return
+		}
+		runtime.Gosched()
+		time.Sleep(100 * time.Microsecond)
+	}
+	writers, maintenance := gate.queuedCounts()
+	t.Fatalf("timed out waiting for gate waiters (got writers=%d maintenance=%d, want writers>=%d maintenance>=%d)",
+		writers, maintenance, wantWriters, wantMaintenance)
+}
+
 // TestCancellingTheLastMaintenanceWaiterWakesQueuedWriters covers the wake-up
 // transition a cancellation could otherwise strand: a writer queued behind a
 // maintenance holder that gives up must be admitted, or it waits for an event that
 // never comes.
 func TestCancellingTheLastMaintenanceWaiterWakesQueuedWriters(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 	gate := database.writeGate
@@ -437,14 +464,14 @@ func TestCancellingTheLastMaintenanceWaiterWakesQueuedWriters(t *testing.T) {
 	maintenanceCtx, cancelMaintenance := context.WithCancel(ctx)
 	maintenanceDone := make(chan error, 1)
 	go func() { maintenanceDone <- gate.enterMaintenance(maintenanceCtx) }()
-	// Let the maintenance holder reach the queue so new writers queue behind it.
-	time.Sleep(150 * time.Millisecond)
+	// Wait until the maintenance holder is queued so new writers queue behind it.
+	waitForQueuedWaiters(t, gate, 0, 1)
 
 	writerCtx, cancelWriter := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelWriter()
 	writerDone := make(chan error, 1)
 	go func() { writerDone <- gate.enterWrite(writerCtx) }()
-	time.Sleep(150 * time.Millisecond)
+	waitForQueuedWaiters(t, gate, 1, 1)
 
 	// The maintenance holder gives up while the writer is queued behind it.
 	cancelMaintenance()
@@ -469,6 +496,7 @@ func TestCancellingTheLastMaintenanceWaiterWakesQueuedWriters(t *testing.T) {
 // re-enters the shared side, or that maintenance cannot acquire, shows up here as
 // a hung test rather than as a production hang.
 func TestConcurrentWritersAllSucceedAndGateDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 
@@ -548,6 +576,7 @@ func openGatedTestDatabase(t *testing.T) *DB {
 // without the gate: every maintenance test in this package would otherwise pass
 // while the running application had no protection at all.
 func TestGatedDriverIsWiredIntoOpen(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	if database.writeGate == nil {
 		t.Fatal("Open returned a database without a write gate")
@@ -567,6 +596,7 @@ func TestGatedDriverIsWiredIntoOpen(t *testing.T) {
 // shared global creates: the defect only appears when two databases are live at once -
 // two tests in one run, or a second database in one process.
 func TestTheGateIsPerDatabase(t *testing.T) {
+	t.Parallel()
 	first := openGatedTestDatabase(t)
 	second := openGatedTestDatabase(t)
 	ctx := context.Background()
@@ -630,6 +660,7 @@ func TestTheGateIsPerDatabase(t *testing.T) {
 // that modernc.org/sqlite reports. Nothing in this repository's own queries would notice
 // immediately, which is exactly why the forwarding needs an assertion of its own.
 func TestColumnMetadataSurvivesTheGate(t *testing.T) {
+	t.Parallel()
 	database := openGatedTestDatabase(t)
 	ctx := context.Background()
 
@@ -667,6 +698,159 @@ func TestColumnMetadataSurvivesTheGate(t *testing.T) {
 		}
 		if err := rows.Close(); err != nil {
 			t.Fatalf("%s: close: %v", name, err)
+		}
+	}
+}
+
+// TestOpenAppliesOrderedSQLitePragmasAndTuning pins that connection setup
+// pragmas run in SQLite's required order (page_size before auto_vacuum and
+// journal_mode, avoiding modernc.org/sqlite's alphabetical DSN sorting), that
+// custom cache/mmap tuning applies cleanly, and that existing legacy 4 KiB
+// databases open losslessly without altering their on-disk page size.
+func TestOpenAppliesOrderedSQLitePragmasAndTuning(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	freshPath := filepath.Join(t.TempDir(), "fresh.db")
+	fresh, err := Open(ctx, freshPath)
+	if err != nil {
+		t.Fatalf("open fresh database: %v", err)
+	}
+	t.Cleanup(func() { _ = fresh.Close() })
+
+	var pageSize, autoVacuum, foreignKeys, synchronous, busyTimeout, cacheSize, mmapSize, analysisLimit int64
+	var journalMode string
+	for _, check := range []struct {
+		query string
+		dest  any
+	}{
+		{`PRAGMA page_size`, &pageSize},
+		{`PRAGMA auto_vacuum`, &autoVacuum},
+		{`PRAGMA foreign_keys`, &foreignKeys},
+		{`PRAGMA journal_mode`, &journalMode},
+		{`PRAGMA synchronous`, &synchronous},
+		{`PRAGMA busy_timeout`, &busyTimeout},
+		{`PRAGMA cache_size`, &cacheSize},
+		{`PRAGMA mmap_size`, &mmapSize},
+		{`PRAGMA analysis_limit`, &analysisLimit},
+	} {
+		if err := fresh.SQL.QueryRowContext(ctx, check.query).Scan(check.dest); err != nil {
+			t.Fatalf("%s: %v", check.query, err)
+		}
+	}
+	if pageSize != DefaultSQLitePageSize {
+		t.Fatalf("fresh page_size = %d, want %d", pageSize, DefaultSQLitePageSize)
+	}
+	if autoVacuum != AutoVacuumIncremental {
+		t.Fatalf("fresh auto_vacuum = %d, want %d", autoVacuum, AutoVacuumIncremental)
+	}
+	if journalMode != "wal" || foreignKeys != 1 || synchronous != 1 || busyTimeout != 5000 {
+		t.Fatalf("fresh connection settings: journal=%q fk=%d sync=%d busy=%d", journalMode, foreignKeys, synchronous, busyTimeout)
+	}
+	if wantCache := int64(-DefaultSQLiteCacheSizeMB * 1024); cacheSize != wantCache {
+		t.Fatalf("fresh cache_size = %d, want %d", cacheSize, wantCache)
+	}
+	if mmapSize != 0 {
+		t.Fatalf("fresh mmap_size = %d, want 0 (disabled by default)", mmapSize)
+	}
+	if analysisLimit != DefaultSQLiteAnalysisLimit {
+		t.Fatalf("fresh analysis_limit = %d, want %d", analysisLimit, DefaultSQLiteAnalysisLimit)
+	}
+
+	tunedPath := filepath.Join(t.TempDir(), "tuned.db")
+	tuned, err := Open(ctx, tunedPath, WithSQLiteTuning(SQLiteTuning{CacheSizeMB: 64, MmapSizeMB: 128}))
+	if err != nil {
+		t.Fatalf("open tuned database: %v", err)
+	}
+	t.Cleanup(func() { _ = tuned.Close() })
+	if err := tuned.SQL.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize); err != nil || cacheSize != -65536 {
+		t.Fatalf("tuned cache_size = %d (err=%v), want -65536", cacheSize, err)
+	}
+	if err := tuned.SQL.QueryRowContext(ctx, `PRAGMA mmap_size`).Scan(&mmapSize); err != nil || mmapSize != 128<<20 {
+		t.Fatalf("tuned mmap_size = %d (err=%v), want %d", mmapSize, err, int64(128<<20))
+	}
+
+	if _, err := Open(ctx, filepath.Join(t.TempDir(), "bad.db"), WithSQLiteTuning(SQLiteTuning{CacheSizeMB: 1})); err == nil {
+		t.Fatal("invalid cache size was accepted")
+	}
+
+	// Legacy 4 KiB database: opening with the new defaults must preserve its
+	// existing page_size and rows losslessly while applying connection cache tuning.
+	legacyPath := filepath.Join(t.TempDir(), "legacy4k.db")
+	raw, err := sql.Open("sqlite", legacyPath+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx, `CREATE TABLE legacy_marker(id INTEGER PRIMARY KEY, note TEXT); INSERT INTO legacy_marker(note) VALUES ('preserved');`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := Open(ctx, legacyPath)
+	if err != nil {
+		t.Fatalf("open legacy 4 KiB database: %v", err)
+	}
+	t.Cleanup(func() { _ = legacy.Close() })
+	if err := legacy.SQL.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil || pageSize != 4096 {
+		t.Fatalf("legacy page_size = %d (err=%v), want 4096 preserved", pageSize, err)
+	}
+	if err := legacy.SQL.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize); err != nil || cacheSize != int64(-DefaultSQLiteCacheSizeMB*1024) {
+		t.Fatalf("legacy cache_size = %d (err=%v), want %d", cacheSize, err, int64(-DefaultSQLiteCacheSizeMB*1024))
+	}
+	var note string
+	if err := legacy.SQL.QueryRowContext(ctx, `SELECT note FROM legacy_marker`).Scan(&note); err != nil || note != "preserved" {
+		t.Fatalf("legacy row = %q (err=%v), want preserved", note, err)
+	}
+}
+
+func TestClassifyStatementMutationDomains(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	domainCases := []struct {
+		query string
+		want  mutationDomain
+	}{
+		{`UPDATE cpa_instances SET status = 'ok' WHERE id = 'default'`, mutCPAInstances},
+		{`INSERT INTO cpa_instances (id) VALUES ('default') ON CONFLICT(id) DO UPDATE SET status = 'ok'`, mutCPAInstances},
+		{`DELETE FROM cpa_instances WHERE id = 'default'`, mutAllDomains},
+		{`REPLACE INTO cpa_instances (id) VALUES ('default')`, mutAllDomains},
+		{`INSERT OR REPLACE INTO cpa_instances (id) VALUES ('default')`, mutAllDomains},
+		{`UPDATE OR REPLACE cpa_instances SET id = 'other'`, mutAllDomains},
+		{`WITH doomed AS (SELECT 'default') DELETE FROM cpa_instances WHERE id IN (SELECT * FROM doomed)`, mutAllDomains},
+		{"\ufeffDELETE FROM usage_events WHERE id = 1", mutUsageEventsDirty},
+	}
+	for _, tc := range domainCases {
+		_, domains, _ := classifyStatementAndMutations(ctx, tc.query)
+		if domains != tc.want {
+			t.Errorf("classifyStatementAndMutations(%q) domains = %v, want %v", tc.query, domains, tc.want)
+		}
+	}
+
+	txCases := []struct {
+		query    string
+		wantCtrl txControlKind
+	}{
+		{`BEGIN`, txControlBegin},
+		{`BEGIN IMMEDIATE;`, txControlBegin},
+		{"\ufeffBEGIN", txControlBegin},
+		{`COMMIT`, txControlCommit},
+		{`END TRANSACTION`, txControlCommit},
+		{`ROLLBACK`, txControlRollback},
+		{`ROLLBACK TRANSACTION;`, txControlRollback},
+		{`ROLLBACK TRANSACTION outer_tx`, txControlRollback},
+		{`ROLLBACK TO sp1`, txControlRollbackTo},
+		{`ROLLBACK TRANSACTION TO SAVEPOINT "MySP"`, txControlRollbackTo},
+		{`ROLLBACK TRANSACTION outer_tx TO SAVEPOINT inner_sp`, txControlRollbackTo},
+		{`SAVEPOINT sp1`, txControlSavepoint},
+		{`RELEASE SAVEPOINT sp1`, txControlRelease},
+	}
+	for _, tc := range txCases {
+		_, _, ctrl := classifyStatementAndMutations(ctx, tc.query)
+		if ctrl != tc.wantCtrl {
+			t.Errorf("classifyStatementAndMutations(%q) = %v, want %v", tc.query, ctrl, tc.wantCtrl)
 		}
 	}
 }

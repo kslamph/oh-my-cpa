@@ -20,6 +20,7 @@ func pluginTestItems() []management.PluginItem {
 // Built-ins win even when a plugin also advertises quota for the same provider:
 // a Codex credential carrying CPA's quota advertisement stays on its reader.
 func TestIsPluginQuotaFilePrefersBuiltIn(t *testing.T) {
+	t.Parallel()
 	builtIn := management.AuthFile{Type: "codex", Provider: "codex", SupportsQuota: true, QuotaProvider: "codex"}
 	if isPluginQuotaFile(builtIn) {
 		t.Fatal("isPluginQuotaFile(codex) = true, want false")
@@ -39,6 +40,7 @@ func TestIsPluginQuotaFilePrefersBuiltIn(t *testing.T) {
 }
 
 func TestResolvePluginQuotaID(t *testing.T) {
+	t.Parallel()
 	plugins := pluginTestItems()
 
 	for _, testCase := range []struct {
@@ -82,6 +84,7 @@ func TestResolvePluginQuotaID(t *testing.T) {
 // Declarative quota_probe credentials have no v8 management route: the failure
 // names the gap instead of fetching against the wrong endpoint.
 func TestPluginQuotaTargetRefusesDeclarativeProbe(t *testing.T) {
+	t.Parallel()
 	svc := NewService(&mockCPAClient{})
 	_, err := svc.pluginQuotaTarget(context.Background(), management.AuthFile{
 		AuthIndex:  "auth-probe",
@@ -97,6 +100,7 @@ func TestPluginQuotaTargetRefusesDeclarativeProbe(t *testing.T) {
 // would pick fixture-limiter here, which CPA may have fused; the target follows
 // CPA without listing plugins at all.
 func TestPluginQuotaTargetPrefersCPASelection(t *testing.T) {
+	t.Parallel()
 	svc := NewService(&mockCPAClient{pluginsFunc: func(context.Context) ([]management.PluginItem, error) {
 		t.Fatal("plugins listed although CPA named the quota plugin")
 		return nil, nil
@@ -124,6 +128,7 @@ const pluginQuotaFixture = `{
 // A full refresh through the plugin branch projects groups onto windows and the
 // subscription onto a plan, and advertises refresh support.
 func TestRefreshCredentialQuotaPluginBranch(t *testing.T) {
+	t.Parallel()
 	var calledPlugin, calledIndex string
 	client := &mockCPAClient{
 		pluginsFunc: func(ctx context.Context) ([]management.PluginItem, error) {
@@ -163,8 +168,62 @@ func TestRefreshCredentialQuotaPluginBranch(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyQuotaAvailability(t *testing.T) {
+	t.Parallel()
+	const total = `{"window":"Total credits","remainingFraction":0.129366106080207,"description":"100 / 773 credits left"}`
+	const spentTotal = `{"window":"Total credits","remainingFraction":0}`
+	const base = `{"window":"Credits","remainingFraction":0,"description":"0 / 500 credits left"}`
+	const extra = `{"window":"Extra credits","remainingFraction":0.3663003663003663,"description":"100 / 273 credits left"}`
+	const spentExtra = `{"window":"Extra credits","remainingFraction":0}`
+	const prepaid = `{"window":"Prepaid credits","remainingFraction":1,"description":"25 / 1 credits left"}`
+	for _, tt := range []struct {
+		name, plugin, buckets, status string
+		count                         int
+		available                     bool
+	}{
+		{"extra remaining", "omc-workbuddy-oauth", base + "," + extra + "," + total, "warning", 3, true},
+		{"fully spent", "omc-workbuddy-oauth", spentTotal + "," + base + "," + spentExtra, "exhausted", 3, false},
+		{"single bucket", "omc-workbuddy-oauth", base, "exhausted", 1, false},
+		{"prepaid fallback", "omc-workbuddy-oauth", spentTotal + "," + base + "," + spentExtra + "," + prepaid, "healthy", 4, true},
+		{"unreadable prepaid cannot hide a spent total", "omc-workbuddy-oauth", spentTotal + "," + base + "," + spentExtra + `,{"window":"Prepaid credits"}`, "exhausted", 4, false},
+		{"prepaid only", "omc-workbuddy-oauth", prepaid, "healthy", 1, true},
+		{"unreadable total", "omc-workbuddy-oauth", base + "," + extra + `,{"window":"Total credits"}`, "idle", 3, false},
+		{"missing total with breakdown", "omc-workbuddy-oauth", base + "," + extra, "idle", 2, false},
+		{"different plugin with the same provider", "another-workbuddy", total + "," + base + "," + extra, "exhausted", 3, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &mockCPAClient{pluginQuotaFn: func(_ context.Context, pluginID, _ string) (json.RawMessage, error) {
+				if pluginID != tt.plugin {
+					t.Fatalf("plugin = %q, want %q", pluginID, tt.plugin)
+				}
+				return json.RawMessage(`{"groups":[{"displayName":"WorkBuddy","buckets":[` + tt.buckets + `]}]}`), nil
+			}}
+			reading, err := NewService(client).RefreshCredentialQuota(context.Background(), management.AuthFile{
+				AuthIndex: "workbuddy-index", Type: "workbuddy", QuotaPluginID: tt.plugin, SupportsQuota: true,
+			}, nil)
+			if err != nil || reading == nil {
+				t.Fatalf("refresh = %+v, %v", reading, err)
+			}
+			if capacity := HasRestoredCapacity(reading, reading.ObservedAtMS); reading.Status != tt.status || capacity != tt.available || len(reading.Windows) != tt.count {
+				t.Fatalf("status = %q, capacity = %t, windows = %d; want %q, %t, %d", reading.Status, capacity, len(reading.Windows), tt.status, tt.available, tt.count)
+			}
+			if len(reading.ExhaustedPools) != 0 || reading.Capabilities.AutoPauseSupported {
+				t.Fatalf("WorkBuddy quota changed model-pool or auto-pause state: %+v", reading)
+			}
+			if tt.available {
+				reading.ActiveCooldown = &ActiveCooldown{IsActive: true}
+				EvaluateStatusAndRecommendation(reading, reading.ObservedAtMS)
+				if reading.Status != "cooldown" {
+					t.Fatalf("quota overrode the active cooldown: %s", reading.Status)
+				}
+			}
+		})
+	}
+}
+
 // An unresolvable plugin reads as an error, never as an empty success.
 func TestRefreshCredentialQuotaPluginUnresolvable(t *testing.T) {
+	t.Parallel()
 	client := &mockCPAClient{
 		pluginsFunc: func(ctx context.Context) ([]management.PluginItem, error) {
 			return nil, nil
@@ -185,13 +244,17 @@ func TestRefreshCredentialQuotaPluginUnresolvable(t *testing.T) {
 }
 
 func TestCapabilitiesForFileFollowsTheQuotaReader(t *testing.T) {
+	t.Parallel()
 	plugin := management.AuthFile{Type: "codebuddy", Provider: "codebuddy", SupportsQuota: true, QuotaProvider: "codebuddy"}
 	if caps := CapabilitiesForFile(plugin); !caps.RefreshSupported {
 		t.Fatalf("plugin capabilities = %+v, want refresh supported", caps)
 	}
+	if caps := CapabilitiesForFile(plugin); caps.AutoPauseSupported {
+		t.Fatalf("plugin capabilities = %+v, want no auto-pause", caps)
+	}
 	builtIn := management.AuthFile{Type: "codex", Provider: "codex"}
-	if caps := CapabilitiesForFile(builtIn); !caps.RefreshSupported || !caps.ResetCreditSupported {
-		t.Fatalf("codex capabilities = %+v, want refresh and reset credit", caps)
+	if caps := CapabilitiesForFile(builtIn); !caps.RefreshSupported || !caps.ResetCreditSupported || !caps.AutoPauseSupported {
+		t.Fatalf("codex capabilities = %+v, want refresh, reset credit and auto-pause", caps)
 	}
 	plain := management.AuthFile{Type: "codebuddy", Provider: "codebuddy"}
 	if caps := CapabilitiesForFile(plain); caps.RefreshSupported {
@@ -199,7 +262,31 @@ func TestCapabilitiesForFileFollowsTheQuotaReader(t *testing.T) {
 	}
 }
 
+// TestAutoPauseSupportedProviders pins which providers may be paused at all: those
+// whose quota is one account-wide 5-hour or weekly window. Pausing anything else
+// would disable capacity it still has, because CPA has no per-model or per-pool
+// scheduling write.
+func TestAutoPauseSupportedProviders(t *testing.T) {
+	t.Parallel()
+	cases := map[string]bool{
+		"codex":       true,
+		"claude":      true,
+		"kimi":        true,
+		"xai":         true,
+		"devin":       true,
+		"meta":        true,
+		"antigravity": false,
+		"codebuddy":   false,
+	}
+	for provider, want := range cases {
+		if got := CapabilitiesForProvider(provider).AutoPauseSupported; got != want {
+			t.Errorf("CapabilitiesForProvider(%q).AutoPauseSupported = %v, want %v", provider, got, want)
+		}
+	}
+}
+
 func TestRefreshCredentialQuotaRejectsUnrelatedPlugin(t *testing.T) {
+	t.Parallel()
 	hasCalledQuotaPlugin := false
 	client := &mockCPAClient{
 		pluginsFunc: func(ctx context.Context) ([]management.PluginItem, error) {

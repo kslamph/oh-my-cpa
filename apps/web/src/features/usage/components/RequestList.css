@@ -1,0 +1,979 @@
+.request-table-header {
+  display: grid;
+  grid-template-columns: var(--req-grid-columns);
+  transition:
+    grid-template-columns var(--select-reveal),
+    padding-inline-start var(--select-reveal);
+  align-items: center;
+  gap: var(--req-grid-gap);
+  padding: 0 var(--req-pad-inline);
+  height: 40px;
+  background: var(--surface);
+  /* The column names are a surface standing over the list, edged like any other. A record keeps its
+     band as it moves down the list, so the first row is either tone; the edge, not a band reserved
+     for that place, is what keeps it from running into the names. */
+  position: relative;
+  z-index: 1;
+  box-shadow: var(--shadow-edge);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--muted);
+  user-select: none;
+  flex-shrink: 0;
+  width: 100%;
+  min-width: var(--req-min-width, 1554px);
+}
+.req-th {
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+.req-th-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A grip is centred on the gap between two columns, on whichever edge of its column faces the
+   model (`resolveResizeEdges`), so the line it draws is the boundary it moves. */
+.req-col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  z-index: 2;
+  touch-action: none;
+  user-select: none;
+}
+.req-col-resizer.is-edge-end {
+  right: calc(var(--req-grid-gap) / -2 - 8px);
+}
+.req-col-resizer.is-edge-start {
+  left: calc(var(--req-grid-gap) / -2 - 8px);
+}
+/* A drag sets every frame's width itself; the tracks' eased transition, there for the selection
+   column opening, would trail the grip. */
+.request-stream.is-resizing :is(.request-table-header, .request-row) {
+  transition: none;
+}
+.request-stream.is-resizing {
+  cursor: col-resize;
+}
+.req-col-resizer::after {
+  content: '';
+  width: 2px;
+  height: 16px;
+  background: transparent;
+  border-radius: 0;
+  transition: background var(--motion-fast) ease;
+}
+.req-col-resizer:hover::after,
+.req-col-resizer:focus-visible::after,
+.req-col-resizer:active::after {
+  background: var(--accent);
+}
+.req-col-resizer:focus-visible {
+  outline: none;
+}
+/* Alignment is driven by the shared column definitions (requestColumns.ts), not
+   by a selector list restated per column: the header and the body cell carry the
+   same is-align-* class, so they cannot disagree.
+
+   `:where()` keeps these rules at zero specificity on purpose. They are the
+   default, and the per-column rules below (and the responsive overrides further
+   down) must be able to beat them without a specificity arms race: the provider
+   cell is a row-direction flex that centres its contents, and a plain
+   `.req-col.is-align-left` would have outranked it and broken that centring. */
+.req-th:where(.is-align-left) {
+  justify-content: flex-start;
+  text-align: left;
+}
+.req-th:where(.is-align-right) {
+  justify-content: flex-end;
+  text-align: right;
+}
+.req-th:where(.is-align-right) .req-th-label {
+  text-align: right;
+  width: 100%;
+}
+.req-th:where(.is-align-center) {
+  justify-content: center;
+  text-align: center;
+}
+.request-row {
+  width: 100%;
+  min-width: var(--req-min-width, 1554px);
+  display: grid;
+  grid-template-columns: var(--req-grid-columns);
+  align-items: center;
+  gap: var(--req-grid-gap);
+  min-height: 72px;
+  padding: 14px var(--req-pad-inline);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  font-size: var(--text-caption);
+  position: relative;
+  contain: layout style;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    grid-template-columns var(--select-reveal),
+    padding-inline-start var(--select-reveal);
+}
+/* The selection track opens from 0px: while it is shut, trimming the grid's leading padding by one
+   inter-column gap keeps whichever data column sits first flush with `--req-pad-inline` without
+   relying on a hardcoded column class or widening the first column's hit box. */
+.request-stream:not(.is-stacked):not(.is-selecting) :is(.request-table-header, .request-row) {
+  padding-inline-start: calc(var(--req-pad-inline) - var(--req-grid-gap));
+}
+/* Rows are kept apart by their rhythm, not by rules: a stream of hundreds of ruled rows read as a
+   ledger of hairlines. Every other row lies on a band that runs edge to edge, so the eye can follow
+   one record across a wide row and tell it from the next even in a light palette's thin type.
+
+   The bands never move under the pointer: any wash a hover adds reads as one more band among
+   them. A row says it opens by its own way in instead: the chevron at its end brightens and leans
+   toward the drawer, and the quick-copy beside the id shows. The open record is the lit face
+   tinted with the accent, and needs no bar: the drawer beside it already says which one is open.
+
+   A band belongs to its record, which keeps it for as long as it stays in the list
+   (`assignBandTones`), and is painted directly on `.request-list-item` while selection tints
+   `.request-row` above it - avoiding per-row `::before` pseudo-elements and stacking contexts. */
+.request-list-item.is-even {
+  background: color-mix(in srgb, var(--fg) 2.5%, transparent);
+}
+:root[data-theme-mode='light'] .request-list-item.is-odd {
+  background: color-mix(in oklab, var(--bg), var(--elevated) 65%);
+}
+.request-row.is-selected {
+  background-color: color-mix(in srgb, var(--accent) 8%, var(--select-surface));
+}
+.request-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+  box-shadow: none !important;
+}
+.req-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+/* Body cells take their horizontal alignment from the same column definition as
+   the header, so a numeric column's header and values always agree.
+
+   `:where()` keeps these at zero specificity so the per-column rules below win,
+   and the left case deliberately sets no `align-items` at all. In a
+   column-direction flex, `align-items: stretch` is what gives a nowrap cell the
+   container's width, which is the precondition for `text-overflow: ellipsis`; a
+   `flex-start` would size the cell to its own content and a long provider or model
+   name would overflow the column instead of being truncated. The columns that do
+   need a non-default cross alignment (the result pill, the key and UA labels) set
+   it in their own rules below. */
+.req-col:where(.is-align-left) {
+  text-align: left;
+}
+.req-col:where(.is-align-right) {
+  align-items: flex-end;
+  text-align: right;
+}
+.req-col:where(.is-align-center) {
+  align-items: center;
+  text-align: center;
+}
+/* The selection track. The label is the hit area and reaches past its 20px track
+   to the row's edge and half way into the gap, so a click aimed at the box that
+   lands beside it still ticks it rather than opening the record. */
+.req-select {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  margin: -14px calc(-0.5 * var(--req-grid-gap)) -14px calc(-1 * var(--req-pad-inline));
+  padding-left: calc(var(--req-pad-inline) - var(--req-grid-gap) / 2);
+  cursor: pointer;
+  user-select: none;
+}
+.req-th-select {
+  margin-block: 0;
+}
+/* Drawn from the palette rather than left to the browser: a native box is the system's own white
+   or grey in either theme and only its tick follows `accent-color`. The filled state uses the step
+   the primary button fills with, which is the one `--accent-on` is legible on in both themes, and
+   the resting edge is `--muted` because a control's boundary has to clear 3:1 where `--border`,
+   a divider, does not. */
+.req-select-box {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--muted);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  cursor: pointer;
+  transition: background-color var(--motion-fast), border-color var(--motion-fast);
+}
+.req-select:hover .req-select-box {
+  border-color: var(--accent);
+}
+.req-select-box:checked,
+.req-select-box:indeterminate {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.req-select:hover .req-select-box:checked,
+.req-select:hover .req-select-box:indeterminate {
+  border-color: var(--primary-hover);
+  background: var(--primary-hover);
+}
+.req-select-box:checked::after,
+.req-select-box:indeterminate::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+.req-select-box:checked::after {
+  width: 4px;
+  height: 8px;
+  border: solid var(--primary-on);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.req-select-box:indeterminate::after {
+  width: 8px;
+  height: 1.5px;
+  background: var(--primary-on);
+}
+.req-select-box:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .req-select-box {
+    appearance: auto;
+  }
+  .req-select-box::after {
+    content: none;
+  }
+}
+.request-row.is-checked {
+  background-color: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+/* Column 1: Time */
+.req-col-time {
+  gap: 3px;
+}
+.req-time-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-caption);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.req-time-sub {
+  font-size: var(--text-caption);
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.req-time-sub-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.req-id-quick-copy {
+  opacity: 0;
+  color: var(--muted);
+  cursor: pointer;
+  transition: opacity var(--motion-fast) ease, color var(--motion-fast) ease;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 3px;
+  border-radius: var(--radius-xs);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  flex-shrink: 0;
+}
+.request-row:hover .req-id-quick-copy,
+.req-id-quick-copy:focus-visible {
+  opacity: 1;
+}
+.req-id-quick-copy:hover {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+}
+/* Column 2: Result (shared StatusLabel chip) */
+.req-col-result {
+  align-items: flex-start;
+  justify-content: center;
+}
+/* Column 3: Provider & Credential */
+.req-col-provider {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.req-provider-icon-wrapper {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  flex-shrink: 0;
+}
+.req-provider-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  gap: 2px;
+}
+.req-provider-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+.req-provider-title {
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The row's chips are the console's small `Tag`; these rules only keep them from shrinking. */
+.req-badge-oauth,
+.req-badge-unresolved,
+.req-preflight-badge {
+  flex-shrink: 0;
+}
+/* The provider name beside this badge is the record's own label standing in for a
+   catalog read that has not settled. Status-shaped rather than brand-shaped: it
+   qualifies the name, so it takes the warning ink instead of the neutral chip. */
+/* The credential that answered the request - an OAuth account, or an API key
+   masked the way the key list masks a caller key. One style for both, so the
+   line means the same thing on every row, in the muted ink so it reads as an
+   annotation on the provider name rather than as a second title. */
+.req-provider-credential {
+  font-size: var(--text-caption);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Column 4: Model - the name, and the served model when it was substituted */
+.req-col-model {
+  gap: 2px;
+}
+.req-model-primary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+.req-model-name {
+  font-size: var(--text-body);
+  font-weight: 400;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.req-preflight-badge {
+  --tag-tone: var(--muted);
+}
+.req-model-served,
+.req-model-routed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  font-size: var(--text-caption);
+  overflow: hidden;
+}
+.req-model-served {
+  color: var(--warn);
+}
+.req-model-routed {
+  color: var(--fg-2);
+}
+.req-model-served-icon {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+}
+.req-model-served-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+/* Column 5: Mode - the reasoning effort, then one mark per departure from an
+   ordinary streamed call. One wrapping line: at the default width the badge and
+   its marks sit side by side, and a column dragged narrow drops the marks under
+   the badge instead of clipping them. */
+.req-col-mode {
+  align-items: flex-start;
+}
+.req-mode-marks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.req-mode-none {
+  color: var(--muted);
+}
+/* Coloured by the level's step on the reasoning-effort scale.
+   The component passes the step as a token reference and nothing else; `none`
+   and an unranked level pass nothing and keep the neutral step. That step is
+   secondary text, not `--muted`: a level nobody ranked is still a reading, and
+   the tint and edge are too thin to carry a tertiary grey. */
+.request-row .req-effort-badge {
+  cursor: help;
+}
+/* Column 5: Latency */
+.req-col-latency {
+  gap: 2px;
+}
+.req-latency-val {
+  font-size: var(--text-body);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg);
+}
+/* Duration is the one continuous reading in the list: one stop-to-stop mix, asked of CSS in OKLCH,
+   the way the cache-rate badge asks for its own (theme/durationScale.ts). The stops arrive as custom
+   properties, so this rule names no colour. It is two classes rather than one so it outranks the
+   plain-ink rule above without depending on which stylesheet loads last. */
+.req-latency-val.req-timing-value {
+  color: color-mix(in oklch, var(--duration-from) var(--duration-from-share), var(--duration-to));
+}
+/* The TTFT label stays secondary the whole way: it is request detail, not a verdict on the request. */
+.req-ttft-val {
+  font-size: var(--text-caption);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Column 6: TPS (Output Token Rate) */
+.req-col-tps {
+  justify-content: center;
+}
+.req-tps-val {
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-body);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.req-tps-none {
+  font-size: var(--text-caption);
+  color: var(--muted);
+  text-align: right;
+}
+/* Column 6: Tokens */
+.req-col-tokens {
+  gap: 2px;
+}
+.req-tokens-total {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+}
+.req-tokens-total strong {
+  font-size: var(--text-body);
+  font-weight: 400;
+  color: var(--fg);
+}
+.req-tokens-total small {
+  font-size: var(--text-caption);
+  color: var(--muted);
+}
+/* The total over a bar of where the tokens went: the drawer's composition (`tokenComposition`) at
+   the list's scale. The bar takes the track's width, so the bars line up down the list as one
+   column, and sits under the total where a second line of text did. Each part
+   keeps a sliver however small its share, so a part that is there is never drawn as absent. */
+.req-tokens {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 7px;
+  width: 100%;
+}
+/* A reading under a figure, not a figure: thin, and washed halfway into the row's ground, so the
+   hues still tell the parts apart without the bar outshining the total over it. */
+.req-token-bar {
+  display: flex;
+  gap: 1px;
+  width: 100%;
+  height: 3px;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  opacity: 0.5;
+}
+.req-token-bar > .req-bar-seg {
+  flex-basis: 0;
+  min-width: 2px;
+}
+/* Input reads in one series hue and output in another; the paler step of each is the part inside
+   it - the cache hits within the input, the reasoning within the output. Paler is toward the light
+   end in either mode (the page in light, the ink in dark), so the step never sinks into the ground.
+   Declared on the root because a tooltip's swatch reads them outside the list. */
+:root {
+  --token-seg-pale: var(--fg);
+  --token-seg-cache-read: color-mix(in oklab, var(--series-1) 50%, var(--token-seg-pale));
+  --token-seg-input: var(--series-1);
+  --token-seg-reasoning: color-mix(in oklab, var(--series-3) 50%, var(--token-seg-pale));
+  --token-seg-output: var(--series-3);
+}
+:root[data-theme-mode='light'] {
+  --token-seg-pale: var(--bg);
+}
+.req-bar-seg.is-cache_read, .req-swatch.is-cache_read { background: var(--token-seg-cache-read); }
+.req-bar-seg.is-input, .req-swatch.is-input { background: var(--token-seg-input); }
+.req-bar-seg.is-reasoning, .req-swatch.is-reasoning { background: var(--token-seg-reasoning); }
+.req-bar-seg.is-output, .req-swatch.is-output { background: var(--token-seg-output); }
+/* Cost reads the request-time estimate or the plugin meter. Either shows a
+   dash when absent, so an unknown amount does not look like an observed zero. */
+.req-col-cost {
+  gap: 2px;
+}
+.req-cost-val {
+  font-size: var(--text-body);
+  font-weight: 400;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A meter's unit can wrap below the amount without widening the cost track. */
+.req-cost-meter {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-block-size: 2lh;
+}
+.req-cost-none {
+  color: var(--muted);
+}
+/* Prices the row's model in place. Always visible rather than revealed on hover: an unpriced
+   request is exactly the row an operator is looking for, and a finger has no hover. */
+.req-cost-set {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 4px;
+  color: var(--warn);
+  font: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-xs);
+  transition: color var(--motion-fast) ease, background-color var(--motion-fast) ease;
+}
+.req-cost-set:hover,
+.req-cost-set:focus-visible {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+}
+/* Column 8: Cache Rate — one continuous scale, 0% yellow → 100% green. Red is
+   deliberately absent: a low hit rate is not a failure, and the danger hue
+   belongs to failed requests. The component supplies the two stops and the
+   weight; the mix happens here in OKLCH so the hue sweep stays even, and every
+   value derives from tokens. */
+.req-col-cache {
+  justify-content: center;
+}
+.req-cache-pill {
+  --cache-rate-hue: color-mix(
+    in oklch,
+    var(--cache-rate-from) var(--cache-rate-from-share),
+    var(--cache-rate-to)
+  );
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-body);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--cache-rate-hue);
+  line-height: var(--leading-tight);
+}
+/* No token data at all is not a 0% reading: the badge keeps its shape but
+   drops to the neutral step, so the ramp only ever means "measured". */
+.req-cache-pill.is-empty {
+  --cache-rate-hue: var(--muted);
+}
+.req-cache-bullet {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cache-rate-hue);
+}
+/* Column 9: Key (caller key / group label) */
+.req-col-key {
+  align-items: flex-start;
+  gap: 3px;
+}
+.req-key-val {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+/* Column 10: the client, a mark before its name, read like the caller key beside it */
+.req-col-client {
+  align-items: flex-start;
+}
+.req-client {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.req-client-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.req-client-mark:empty {
+  display: none;
+}
+.req-client-name {
+  min-width: 0;
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.req-client-name.is-empty {
+  color: var(--muted);
+  font-weight: 400;
+}
+.request-chevron {
+  justify-self: end;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  transition: color var(--motion-fast) var(--ease-standard), transform var(--motion-base) var(--ease-out);
+}
+.request-row:hover .request-chevron,
+.request-row.is-selected .request-chevron {
+  color: var(--fg);
+  transform: translateX(2px);
+}
+/* While choosing, a click picks rather than opens, so the pointer lights the checkbox instead. */
+.is-selecting .request-row:not(.is-selected):hover .request-chevron {
+  color: var(--muted);
+  transform: none;
+}
+.is-selecting .request-row:hover .req-select-box:not(:checked) {
+  border-color: var(--accent);
+}
+/* ── stacked records ─────────────────────────────────────────────────────────
+   Below the container threshold a record is three lines, not twelve labelled fields: what was
+   asked and what it cost, who answered and how much came from cache, and when it ran, whose key
+   called, and how fast. Everything else the table shows is one tap away in the detail drawer.
+
+   The DOM is the table row's own. The cells that hold two facts (time and id, total and bar,
+   latency and first token) dissolve with `display: contents` so each fact can sit on its own
+   line, and the line breaks are those cells' pseudo-elements, which a dissolved box still
+   generates. A zero-height break is a flex line of its own, so the visible gap between two
+   lines is twice `row-gap`. */
+.request-stream.is-stacked {
+  .request-table-header {
+    display: none;
+  }
+  .request-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 6px;
+    padding: 12px;
+    width: 100%;
+    min-width: 100%;
+    min-height: auto;
+  }
+  .req-col {
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+  /* A two-fact cell gives up its box, so the fact it keeps can sit on the line it belongs to. */
+  .req-col-time,
+  .req-col-tokens,
+  .req-col-latency {
+    display: contents;
+  }
+  .req-col-time::after,
+  .req-col-tokens::before {
+    content: '';
+    flex: 0 0 100%;
+    height: 0;
+  }
+  .req-col-time::after { order: 19; }
+  .req-col-tokens::before { order: 29; }
+
+  /* While choosing, the left padding is the pick's column, so the three lines share one left edge. */
+  &.is-selecting .request-row {
+    padding-left: 44px;
+  }
+  .req-select {
+    position: absolute;
+    top: 14px;
+    left: 12px;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0;
+  }
+  /* The box keeps its drawn size; the label around it is what a finger lands on. */
+  .req-select::before {
+    content: '';
+    position: absolute;
+    inset: -12px -10px -12px -12px;
+  }
+
+  /* Line 1, the only one in the primary weight: the model, how it was asked, and the cost.
+     A zero basis is what keeps a line from wrapping: the cell that may give way takes the room
+     the line has left, and is cut short where there is none, instead of pushing the figure at
+     the line's end onto a line of its own. Each line has one such cell. */
+  .req-col-model {
+    order: 10;
+    flex: 1 1 0;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .req-model-primary {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .req-model-served,
+  .req-model-routed {
+    flex: 0 1 auto;
+    min-width: 48px;
+    max-width: 50%;
+    color: var(--muted);
+  }
+  /* How it was asked sits with the model it was asked of, whole: the model's name is what gives
+     way on this line, never the badge. */
+  .req-col-mode {
+    order: 11;
+  }
+  .req-mode-marks {
+    flex-wrap: nowrap;
+  }
+  /* A request made the ordinary way has no mode to state; the em dash is a table's placeholder. */
+  .req-col-mode.is-empty {
+    display: none;
+  }
+  .req-col-cost {
+    order: 12;
+    margin-left: auto;
+  }
+  .req-model-name,
+  .req-cost-val {
+    font-size: var(--text-body);
+  }
+
+  /* Line 2: who answered, and how much of the prompt came from cache. */
+  .req-col-provider {
+    order: 20;
+    flex: 1 1 0;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  /* Unframed and the model mark's size, so the two marks read as one column. */
+  .req-provider-icon-wrapper {
+    width: 16px;
+    height: 16px;
+    border: 0;
+    background: none;
+  }
+  .req-provider-icon-wrapper > * {
+    max-width: 100%;
+    max-height: 100%;
+  }
+  .req-provider-content {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .req-provider-title-row {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .req-provider-title {
+    font-size: var(--text-body);
+    font-weight: 400;
+    color: var(--fg-2);
+  }
+  .req-provider-credential {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: var(--text-caption);
+  }
+  /* The cache rate rather than the token total: on one record the total says little, while the
+     rate says whether the prompt was served from cache, which is what explains its cost. It keeps
+     the table's pill and its hue, which reads as the rate without a label. */
+  .req-col-cache {
+    order: 21;
+  }
+
+  /* Line 3, the quiet one: when, the verdict, whose key called, and how fast it ran. */
+  .req-time-text {
+    order: 30;
+    font-size: var(--text-caption);
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .req-time-sub { order: 31; }
+  /* Cut to a few characters an id identifies nothing; the control that takes it whole stays. */
+  .req-time-sub-id {
+    display: none;
+  }
+  .req-col-result { order: 32; }
+  /* The caller key is the one field the record keeps beyond the drawer's reach: whose
+     traffic a line is, is what an operator scans the list for. It is the line's cell that
+     may give way - a zero basis keeps a long key from taking a line of its own, as on the
+     first line, so it takes the room the line leaves and ellipsizes instead. */
+  .req-col-key {
+    order: 33;
+    flex: 1 1 0;
+    justify-content: flex-start;
+  }
+  .req-key-val {
+    font-weight: 400;
+    color: var(--fg-2);
+  }
+  /* Throughput, as the table's TPS column computes it; a record with none to state (a failure, a
+     response with no output) shows how long it took instead. */
+  .req-col-tps,
+  .req-latency-val {
+    order: 34;
+    margin-left: auto;
+  }
+  .req-tps-val,
+  .req-latency-val {
+    font-size: var(--text-caption);
+    font-weight: 400;
+    color: var(--fg-2);
+  }
+  .req-col-tps.is-empty,
+  .request-row.has-tps .req-latency-val {
+    display: none;
+  }
+
+  /* Compact records keep the shared StatusLabel chip at its small (20px) geometry so the quiet
+     metadata line stays tight while every verdict keeps one consistent look. */
+  .req-result-pill {
+    height: 20px;
+    padding: calc((20px - 1.25em) / 2) 7px;
+    gap: 5px;
+    font-size: var(--text-caption);
+  }
+  .req-result-pill .status-label-pip {
+    width: 5px;
+    height: 5px;
+  }
+  .req-fast-icon {
+    background: none;
+    color: var(--muted);
+    font-weight: 400;
+  }
+
+  /* The detail drawer carries these. */
+  .req-col-client,
+  .req-ttft-val,
+  .req-tokens,
+  .req-badge-oauth,
+  .request-chevron {
+    display: none;
+  }
+}
+/* ── touch devices ───────────────────────────────────────────────────────────
+   Two rules that belong to this list rather than to the console, because both are
+   about controls this file draws. The console-wide touch rules are in `index.css`. */
+
+/* A finger cannot produce a hover, so the quick-copy control is always drawn where
+   hovering is not an option. It is the only way to take a request id in hand, and it
+   was previously reachable only from a pointer. */
+@media (hover: none) {
+  .req-id-quick-copy { opacity: .55; }
+}
+@media (pointer: coarse) {
+  .req-cost-set { position: relative; }
+  .req-cost-set::before { content: ''; position: absolute; inset: -10px; }
+  .req-id-quick-copy { position: relative; }
+  .req-id-quick-copy::before {
+    content: '';
+    position: absolute;
+    inset: -4px;
+  }
+  /* The column header is already `display: none` below 1000px, so this is the tablet and
+     touch-laptop case: a drag near a header edge means "scroll this list", never "resize
+     this column". The handle also sets `touch-action: none`, which would eat the scroll
+     outright rather than merely misinterpret it. */
+  .req-col-resizer { display: none; }
+}
+/* The failed pill's popup quotes the upstream error, so it is a floating panel
+   rather than a label: it takes the console's panel surface in either theme, is
+   wider than a tooltip, and scrolls inside itself rather than growing past the
+   list. The status chip and the body reuse the detail drawer's error vocabulary. */
+.req-result-pill.has-detail {
+  cursor: help;
+}

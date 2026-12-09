@@ -1,0 +1,234 @@
+.panel {
+  position: relative;
+  min-width: 0;
+}
+
+/* The count and the actions on the list travel as one group: the toolbar wraps them
+   together, so a phone never squeezes the count in beside the level chips or strands the
+   refresh button on a row of its own. */
+.toolbar-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.toolbar-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* ── request filters: disclosed below the toolbar, one labelled field per filter ── */
+.filters {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.filter-field-wide {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+
+.filter-label {
+  color: var(--meta);
+  font-size: var(--text-caption);
+}
+
+.filter-empty {
+  color: var(--meta);
+  font-size: var(--text-caption);
+  line-height: 24px;
+}
+
+.filter-check {
+  line-height: 24px;
+}
+
+.filter-clear {
+  margin-left: auto;
+  padding-inline: 0;
+}
+
+.method-count {
+  margin-left: 5px;
+}
+
+.path-select {
+  width: 100%;
+}
+
+.path-option {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.path-option-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+
+.path-option-count {
+  flex: none;
+}
+
+/* ── fullscreen: the panel takes the viewport and the list takes what the toolbar leaves.
+   Below the console's popup overlay layers (`OVERLAY_Z`), so the path dropdown and confirmation still open above it. */
+.panel-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: var(--bg);
+}
+
+.panel-fullscreen :global([data-slot='tabs']),
+.panel-fullscreen :global([data-slot='tabs-content']) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.panel-fullscreen :global(.logs-tail) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.panel-fullscreen :global(.log-list) {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+/* ── service log ─────────────────────────────────────────────────────────── */
+.service-message {
+  flex: none;
+  color: var(--fg);
+}
+
+.service-attr {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.service-attr-key {
+  color: var(--meta);
+  font-family: var(--font-mono);
+}
+
+.service-detail {
+  position: relative;
+  cursor: auto;
+}
+
+.service-copy {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+}
+
+.service-gap {
+  padding: 6px 12px;
+  border-bottom: 1px dashed var(--border);
+  background: var(--surface);
+  color: var(--warn);
+  font-size: var(--text-caption);
+}
+
+@media (max-width: 640px) {
+  /* A phone gets three rows: search with the filter toggle, the levels, then the count
+     beside the actions. */
+  .panel :global(.logs-search) {
+    flex: 1 1 0;
+    order: -2;
+    width: auto;
+    min-width: 0;
+  }
+
+  .filter-toggle {
+    order: -1;
+  }
+
+  .toolbar-summary {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+
+  .panel :global(.logs-counts) {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  .filter-field,
+  .filter-field-wide {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  .filter-clear {
+    margin-left: 0;
+  }
+}
+
+/* ── log file viewer: one request's log read in place ── */
+.file-actions {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.viewer-title {
+  font-family: var(--font-mono);
+  font-size: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.viewer-meta {
+  color: var(--meta);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The file is preformatted, but a request body is one very long line: it wraps so the
+   reader scrolls one way only. */
+.viewer-text {
+  border: 0;
+  margin: 0;
+  padding: 12px 14px;
+  box-shadow: var(--shadow-edge);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: var(--leading-relaxed);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
