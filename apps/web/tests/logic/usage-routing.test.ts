@@ -536,8 +536,7 @@ test('a record without a caller key keeps the program-only client id', () => {
 
 test('the caller key name falls back from alias to the masked key, then to nothing', () => {
   assert.equal(callerKeyNameOf(keyed(1, 'fp', 'codex-cli', { api_key_alias: '  laptop ', api_key_mask: 'demo-key' })), 'laptop');
-  const masked = callerKeyNameOf(keyed(2, 'fp', 'codex-cli', { api_key_mask: 'demo-key' }));
-  assert.ok(masked.length > 0 && masked !== 'fp');
+  assert.equal(callerKeyNameOf(keyed(2, 'fp', 'codex-cli', { api_key_mask: ' demo••••key ' })), 'demo••••key');
   assert.equal(callerKeyNameOf(keyed(3, 'fp', 'codex-cli')), '');
   assert.equal(callerKeyNameOf(event(4, { api_key_alias: 'x' })), '');
 });
@@ -547,4 +546,13 @@ test('the caller key fingerprint is never a name', () => {
   for (const record of records) assert.ok(!callerKeyNameOf(record).includes('fp-'));
   const source = fs.readFileSync(new URL('../../src/features/dashboard/components/routing/RoutingMap.tsx', import.meta.url), 'utf8');
   assert.ok(!source.includes('api_group_key'));
+});
+
+test('two caller keys sharing an alias and a program keep one order whatever the volume', () => {
+  const shared = { api_key_alias: 'team', model: 'alpha', auth_index: 'auth-a' };
+  const records = [keyed(1, 'fp-bbb222', 'codex-cli', shared), keyed(2, 'fp-aaa111', 'codex-cli', shared)];
+  const quiet = buildRoutingTopology(records, [], NOW);
+  const busier = buildRoutingTopology([...records, ...[3, 4, 5].map((id) => keyed(id, 'fp-bbb222', 'codex-cli', shared))], [], NOW);
+  assert.equal(ids(quiet, 'clients').length, 2);
+  assert.deepEqual(ids(busier, 'clients'), ids(quiet, 'clients'));
 });

@@ -1,4 +1,3 @@
-import { maskKeyText } from '../utils/maskKey';
 import { eventClientId } from './clientAgents';
 import { DEFAULT_TPS_CALCULATION_MODE, type TpsCalculationMode } from './tpsCalculation';
 import { cacheRateParts, eventTokensPerSecond } from './usageEventMetrics';
@@ -111,10 +110,13 @@ export function callerIdOf(event: CallerKeyFields): string {
   return `client:${clientKeyOf(event)}|key:${event.api_group_key!.trim()}`;
 }
 
-/** The caller key's display name: its alias, else its masked key; empty for non-key traffic. */
+/**
+ * The caller key's display name, as the request list's Key column reads it (`eventKeyLabel`): its alias,
+ * else the server's display mask as stored; empty for non-key traffic.
+ */
 export function callerKeyNameOf(event: CallerKeyFields): string {
   if (!isCallerKey(event)) return '';
-  return event.api_key_alias?.trim() || maskKeyText(event.api_key_mask) || '';
+  return event.api_key_alias?.trim() || event.api_key_mask?.trim() || '';
 }
 
 /** A credential is the runtime auth index CPA reported, else the provider that answered. */
@@ -292,7 +294,8 @@ function tally(nodes: Map<string, Tally>, id: string, stage: RoutingStage, event
 }
 
 function nameOf(node: RoutingNode): string {
-  if (node.stage === 'client') return `${callerKeyNameOf(node.sample)}\u0000${clientKeyOf(node.sample)}`;
+  // The node id breaks ties, so two keys sharing an alias and a program keep one order.
+  if (node.stage === 'client') return `${callerKeyNameOf(node.sample)}\u0000${clientKeyOf(node.sample)}\u0000${node.id}`;
   if (node.stage === 'model') return callModelOf(node.sample);
   return `${node.sample.provider}\u0000${node.id}`;
 }
