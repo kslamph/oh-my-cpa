@@ -57,7 +57,11 @@ const (
 	// Claude Code identity gets eligible=false ("surface"), and one below the
 	// version floor gets "cli_version", each with an empty grant list. Keep this
 	// at or above the current Claude Code release.
-	ClaudeCLIUserAgent = "claude-cli/2.1.308 (external, cli)"
+	ClaudeCLIUserAgent = "claude-cli/2.1.321 (external, cli)"
+	// ClaudeOAuthAxiosUserAgent and Accept-Encoding match Claude Code's Axios
+	// OAuth control-plane client for /api/oauth/profile and /api/oauth/usage.
+	ClaudeOAuthAxiosUserAgent      = "axios/1.15.2"
+	ClaudeOAuthAxiosAcceptEncoding = "gzip, compress, deflate, br"
 	// The changelist was verified for Hub 2.24.0; update the release and CL together.
 	AntigravityUserAgent = "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64; cl=1000335682)"
 	XaiGrokClientVersion = "1.0.46"
@@ -801,9 +805,11 @@ func (s *Service) fetchCodexResetCredits(ctx context.Context, file management.Au
 // or the CPA snapshot can fill in the unknown identity.
 func (s *Service) fetchClaudeQuota(ctx context.Context, file management.AuthFile, nowMS int64, freshPlan, fallbackPlan *QuotaPlan) (*QuotaPlan, []QuotaWindow, *QuotaExtraUsage, error) {
 	headers := management.WithQuotaCredential(map[string]string{
-		"Accept":         "application/json",
-		"Content-Type":   "application/json",
-		"anthropic-beta": "oauth-2025-04-20",
+		"Accept":          "application/json",
+		"Content-Type":    "application/json",
+		"anthropic-beta":  "oauth-2025-04-20",
+		"User-Agent":      ClaudeOAuthAxiosUserAgent,
+		"Accept-Encoding": ClaudeOAuthAxiosAcceptEncoding,
 	})
 
 	var plan *QuotaPlan

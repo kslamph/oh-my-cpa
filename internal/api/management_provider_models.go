@@ -133,8 +133,39 @@ func (h *Handler) pullProviderModels(writer http.ResponseWriter, request *http.R
 		writeError(writer, http.StatusBadRequest, "base_url is required")
 		return
 	}
+	// Both egress paths share the proxy contract, so an invalid value is refused
+	// here rather than surfacing as CPA's own 400 inside this handler's answer.
+	if err := validateProviderProxyURL(proxyURL); err != nil {
+		writeJSON(writer, http.StatusBadRequest, map[string]string{
+			"error": err.Error(),
+			"code":  "invalid_model_pull_url",
+		})
+		return
+	}
 
-	models, err := fetchEndpointModels(request.Context(), baseURL, apiKey, proxyURL, family, headers, h.providerProxy())
+	var (
+		models []string
+		err    error
+	)
+	if parsedBase, parseErr := url.Parse(baseURL); parseErr == nil && isAnthropicProviderHost(parsedBase) {
+		// CPA gives only a credential-free https origin on the default port its
+		// Claude transport, so a looser match would lose the Claude fingerprint
+		// there; the console refuses such a target instead of forwarding it.
+		if err := validateAnthropicProviderURL(parsedBase); err != nil {
+			writeJSON(writer, http.StatusBadRequest, map[string]string{
+				"error": fmt.Sprintf("%s: %s", errInvalidModelPullURL.Error(), err.Error()),
+				"code":  "invalid_model_pull_url",
+			})
+			return
+		}
+		client, ok := h.managementClientOrError(writer, request)
+		if !ok {
+			return
+		}
+		models, err = fetchAnthropicModelsViaCPA(request.Context(), client, baseURL, apiKey, proxyURL, family, headers)
+	} else {
+		models, err = fetchEndpointModels(request.Context(), baseURL, apiKey, proxyURL, family, headers, h.providerProxy())
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, errInvalidModelPullURL):
@@ -243,7 +274,11 @@ func fetchEndpointModels(ctx context.Context, rawBaseURL, apiKey, proxyStr, fami
 		proxyFor = providerEnvironmentProxy
 	}
 	transport := &http.Transport{Proxy: proxyFor}
-	if proxyStr != "" {
+	switch {
+	case strings.EqualFold(strings.TrimSpace(proxyStr), "direct"), strings.EqualFold(strings.TrimSpace(proxyStr), "none"):
+		// The operator asked for a direct connection, so no proxy is consulted.
+		transport.Proxy = nil
+	case proxyStr != "":
 		// A proxy the operator named must be the path taken: falling back to
 		// a direct connection on a parse failure would silently change it.
 		pURL, err := url.Parse(proxyStr)

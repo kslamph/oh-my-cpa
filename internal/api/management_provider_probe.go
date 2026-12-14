@@ -22,6 +22,39 @@ const probeMaxErrorSnippet = 16 * 1024
 var errInvalidProbeURL = errors.New("invalid probe URL")
 var errProbeRedirectRefused = errors.New("probe redirect refused")
 
+// errInvalidProviderProxyURL carries the console's stable refusal for a provider
+// proxy field it cannot resolve. It names no value, because a proxy URL can hold
+// credentials.
+var errInvalidProviderProxyURL = errors.New("proxy_url is not a valid URL")
+
+// validateProviderProxyURL accepts the proxy spellings CPA understands: empty
+// inherits the console's own outbound proxy, "direct"/"none" asks for no proxy,
+// and an absolute http, https, socks5 or socks5h URL with a host names one. The
+// check runs before either egress path, so an invalid value keeps the console's
+// HTTP 400 contract instead of surfacing as CPA's own 400 inside a 200 response.
+func validateProviderProxyURL(proxyURL string) error {
+	value := strings.TrimSpace(proxyURL)
+	switch {
+	case value == "":
+		return nil
+	case strings.EqualFold(value, "direct"), strings.EqualFold(value, "none"):
+		return nil
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return errInvalidProviderProxyURL
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return errInvalidProviderProxyURL
+	}
+	if parsed.Host == "" {
+		return errInvalidProviderProxyURL
+	}
+	return nil
+}
+
 type probeProviderRequest struct {
 	ProviderID string            `json:"provider_id"`
 	Family     string            `json:"family"`
@@ -419,6 +452,18 @@ func (h *Handler) probeProvider(writer http.ResponseWriter, request *http.Reques
 		writeError(writer, http.StatusBadRequest, "probe URL must use HTTPS unless it targets localhost, a loopback/private IP address, or a hostname resolving only to those addresses")
 		return
 	}
+	// The Anthropic predicate is narrower than the URL above allowed: refuse a
+	// target CPA would serve without its Claude transport before anything is sent.
+	if isAnthropicProviderHost(parsed) {
+		if err := validateAnthropicProviderURL(parsed); err != nil {
+			writeError(writer, http.StatusBadRequest, security.RedactText(err.Error(), secrets...))
+			return
+		}
+	}
+	if err := validateProviderProxyURL(proxyURL); err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
 	if apiKey == "" && probeBearerToken(headerFromMap(headers)) == "" && !hasProbeAuthHeader(headers, family) {
 		writeError(writer, http.StatusBadRequest, "api_key is required")
 		return
@@ -460,13 +505,45 @@ func (h *Handler) probeProvider(writer http.ResponseWriter, request *http.Reques
 	}
 	spec.apply(outgoing.Header, apiKey)
 
+	if isAnthropicProviderHost(parsed) {
+		client, ok := h.managementClientOrError(writer, request)
+		if !ok {
+			auditOutcome("failure", map[string]any{"error": "cpa management client unavailable"})
+			return
+		}
+		statusCode, contentType, snippet, err := probeAnthropicViaCPA(ctx, client, outgoing, payload, proxyURL)
+		if err != nil {
+			redacted := security.RedactText(err.Error(), secrets...)
+			auditOutcome("failure", map[string]any{"error": redacted})
+			writeJSON(writer, http.StatusOK, ProbeProviderResponseDTO{OK: false, Error: redacted})
+			return
+		}
+		if statusCode >= 200 && statusCode < 300 {
+			auditOutcome("success", map[string]any{"status_code": statusCode})
+			writeJSON(writer, http.StatusOK, ProbeProviderResponseDTO{OK: true, StatusCode: statusCode})
+			return
+		}
+		reason := formatProbeFailureReason(statusCode, contentType, snippet, secrets, security.RedactJSON)
+		auditOutcome("failure", map[string]any{"status_code": statusCode})
+		writeJSON(writer, http.StatusOK, ProbeProviderResponseDTO{
+			OK:         false,
+			StatusCode: statusCode,
+			Error:      fmt.Sprintf("upstream answered %d: %s", statusCode, security.RedactText(reason, secrets...)),
+		})
+		return
+	}
+
 	transport := &http.Transport{Proxy: h.providerProxy()}
-	if proxyURL != "" {
+	switch {
+	case strings.EqualFold(strings.TrimSpace(proxyURL), "direct"), strings.EqualFold(strings.TrimSpace(proxyURL), "none"):
+		// An explicit direct request bypasses every proxy, the console's own included.
+		transport.Proxy = nil
+	case proxyURL != "":
 		// A proxy the operator named must be the path taken: falling back to
 		// a direct connection on a parse failure would silently change it.
 		parsedProxy, err := url.Parse(proxyURL)
 		if err != nil || parsedProxy.Host == "" {
-			writeError(writer, http.StatusBadRequest, "proxy_url is not a valid URL")
+			writeError(writer, http.StatusBadRequest, errInvalidProviderProxyURL.Error())
 			return
 		}
 		transport.Proxy = http.ProxyURL(parsedProxy)

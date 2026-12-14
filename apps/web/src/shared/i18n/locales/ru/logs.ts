@@ -209,6 +209,7 @@ export default {
   'audit.action.system.database.authorization.start': 'Начата авторизация облачного хранилища',
   'audit.action.system.database.authorization.complete': 'Авторизация облачного хранилища завершена',
   'audit.action.api_key.update': 'Клиентский ключ обновлён',
+  'audit.action.api_key.model_access': 'Изменён доступ клиентского ключа к моделям',
   'audit.action.auth_file.display_name_set': 'Учётным данным дано имя',
   'audit.action.auth_file.display_name_clear': 'Имя учётных данных очищено',
   'audit.action.cpa_credential.reveal': 'Показан ключ управления CPA',

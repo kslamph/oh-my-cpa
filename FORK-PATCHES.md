@@ -155,3 +155,17 @@ The first deploy of a build that contains migration 082 (v0.4.26 and later) need
 - O8 migration renumbered 072 -> 082 (see O8; the production pre-step is mandatory).
 - Re-check when dropping: O1, O2, O3, O4, O5 and O8 are still absent upstream; the enterprise-certificate-proxy v0.3.22 pin is still needed (upstream still has v0.3.21).
 - The deploy branch `feat/api-key-model-access` still lags at v0.4.16 (`9ce31fff`) and was not moved.
+
+## O9 - route all Anthropic traffic through CPA with Claude Code fingerprints (`local-only`)
+- Pairs with CPA patch P13 (`api_tools_claude.go`).
+- Ensures omcpa never contacts `api.anthropic.com` or `platform.claude.com` directly with Go's standard HTTP/TLS stack or its own outbound proxy:
+  - `probeProvider` (`internal/api/management_provider_probe.go`) and `pullProviderModels` (`internal/api/management_provider_models.go`) forward Anthropic host targets through CPA `POST /v8/management/requests/api-call` (passing `proxy_url` when set, otherwise inheriting CPA's global `proxy-url`), via `internal/api/management_provider_anthropic_proxy.go`.
+  - `management.ApiCallRequest` (`internal/cpa/management/client_system.go`) gains `ProxyURL` (`proxy_url`).
+  - `fetchClaudeQuota` (`internal/quota/service.go`) sends explicit `User-Agent: axios/1.15.2` and `Accept-Encoding: gzip, compress, deflate, br` on `/api/oauth/profile` and `/api/oauth/usage`, and aligns `ClaudeCLIUserAgent` to `claude-cli/2.1.321 (external, cli)`.
+- Tests: `internal/api/management_provider_anthropic_proxy_test.go`, `internal/quota/...`.
+- Drop when: upstream routes Anthropic provider probes and model pulls through CPA's `api-call` endpoint and sets explicit Claude Code / Axios headers on Claude OAuth quota calls.
+
+## v0.4.30 sync state (branch `sync/v0.4.30`)
+- Merged upstream `v0.4.30` (`9ceeaf5b`) into `sync/v0.4.26` (`163a9e68`).
+- Conflicts (2): `apps/web/src/shared/i18n/locales/zh/logs.ts` (kept O1's `audit.action.api_key.model_access` alongside upstream's `凭据` wording) and `internal/api/state_coordinator.go` (kept upstream's `ClientAPIKeysFromView` while still loading O1's `ClientKeyModelAccess` via `client.ClientKeyAccess`).
+- Carries O1, O2, O3, O4, O5, O8 and new O9.

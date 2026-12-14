@@ -54,6 +54,7 @@ type ApiCallRequest struct {
 	AuthIndex string            `json:"auth_index,omitempty"`
 	Method    string            `json:"method"`
 	URL       string            `json:"url"`
+	ProxyURL  string            `json:"proxy_url,omitempty"`
 	Header    map[string]string `json:"header,omitempty"`
 	Data      string            `json:"data,omitempty"`
 }
@@ -85,6 +86,9 @@ func (c *Client) ApiCall(ctx context.Context, req ApiCallRequest) (ApiCallRespon
 	}
 	if authIndex := strings.TrimSpace(req.AuthIndex); authIndex != "" {
 		payload["auth_index"] = authIndex
+	}
+	if proxyURL := strings.TrimSpace(req.ProxyURL); proxyURL != "" {
+		payload["proxy_url"] = proxyURL
 	}
 	if len(req.Header) > 0 {
 		payload["header"] = req.Header

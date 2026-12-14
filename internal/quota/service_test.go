@@ -554,6 +554,54 @@ func TestRefreshCredentialQuotaAttachesClaudeResetGrants(t *testing.T) {
 	}
 }
 
+func TestRefreshCredentialQuotaUsesClaudeClientHeaders(t *testing.T) {
+	t.Parallel()
+	// The profile and usage reads must carry the identity Claude Code's own Axios
+	// client sends, and the reset-grants read the CLI identity the grant program
+	// checks before it reports anything. A drifted header changes what Anthropic
+	// answers, so it is asserted here rather than only at the constants.
+	var profileHeaders, usageHeaders, grantsHeaders map[string]string
+	client := &mockCPAClient{
+		apiCallFunc: func(ctx context.Context, req management.ApiCallRequest) (management.ApiCallResponse, error) {
+			switch {
+			case strings.Contains(req.URL, "cedar_ember"):
+				grantsHeaders = req.Header
+				return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(`{"cedar_ember":null}`)}, nil
+			case strings.Contains(req.URL, "oauth/usage"):
+				usageHeaders = req.Header
+				return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(`{"five_hour":{"utilization":30}}`)}, nil
+			case strings.Contains(req.URL, "oauth/profile"):
+				profileHeaders = req.Header
+				return management.ApiCallResponse{StatusCode: 200, Body: json.RawMessage(`{"account":{"has_claude_pro":true}}`)}, nil
+			}
+			return management.ApiCallResponse{}, errors.New("unimplemented")
+		},
+	}
+	_, err := NewService(client).WithClaudeResetGrantsDelay(0).RefreshCredentialQuota(context.Background(), management.AuthFile{
+		AuthIndex: "auth-claude",
+		Name:      "claude.json",
+		Type:      "claude",
+		Provider:  "claude",
+	}, nil)
+	if err != nil {
+		t.Fatalf("RefreshCredentialQuota error: %v", err)
+	}
+	for name, headers := range map[string]map[string]string{"profile": profileHeaders, "usage": usageHeaders} {
+		if headers == nil {
+			t.Fatalf("%s read was not issued", name)
+		}
+		if headers["User-Agent"] != ClaudeOAuthAxiosUserAgent || headers["Accept-Encoding"] != ClaudeOAuthAxiosAcceptEncoding {
+			t.Fatalf("%s headers = %v, want the Claude Code Axios identity", name, headers)
+		}
+	}
+	if grantsHeaders == nil {
+		t.Fatal("reset-grants read was not issued")
+	}
+	if grantsHeaders["User-Agent"] != ClaudeCLIUserAgent || grantsHeaders["x-app"] != "cli" {
+		t.Fatalf("grants headers = %v, want the Claude Code CLI identity", grantsHeaders)
+	}
+}
+
 func TestServiceAllProvidersContract(t *testing.T) {
 	t.Parallel()
 	calledURLs := make(map[string]bool)

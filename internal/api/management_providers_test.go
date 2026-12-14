@@ -56,6 +56,37 @@ type providerFakeServerState struct {
 	// value above 1 means two toggles read the same baseline.
 	openCodexSections int
 	peakCodexSections int
+	// onAPICall answers CPA's api-call endpoint, which is how a probe or a model
+	// pull aimed at Anthropic is forwarded; apiCallPayloads records what it was
+	// asked to send.
+	onAPICall       func(payload map[string]any) map[string]any
+	apiCallPayloads []map[string]any
+}
+
+// setAPICall installs the answer CPA's api-call endpoint gives a forwarded
+// provider probe or model pull. It runs under the state lock the served fixture
+// already holds, so a test installs it before issuing any request.
+func (s *providerFakeServerState) setAPICall(hook func(payload map[string]any) map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onAPICall = hook
+}
+
+// serveAPICall records one forwarded request and answers it; the caller holds
+// the state lock.
+func (s *providerFakeServerState) serveAPICall(payload map[string]any) map[string]any {
+	s.apiCallPayloads = append(s.apiCallPayloads, payload)
+	if s.onAPICall != nil {
+		return s.onAPICall(payload)
+	}
+	return map[string]any{}
+}
+
+// forwardedRequests returns the api-call payloads CPA received, in order.
+func (s *providerFakeServerState) forwardedRequests() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]map[string]any(nil), s.apiCallPayloads...)
 }
 
 // providerList is the fixture's list for one family, as serveProviderGroups
@@ -249,6 +280,10 @@ func newProviderTestFixture(t *testing.T) providerTestFixture {
 			_ = json.NewDecoder(request.Body).Decode(&merge)
 			state.clientKeys = merge.Access.APIKeys
 			_, _ = writer.Write([]byte(`{"status":"ok"}`))
+		case path == "/v8/management/requests/api-call" && request.Method == http.MethodPost:
+			var payload map[string]any
+			_ = json.NewDecoder(request.Body).Decode(&payload)
+			_ = json.NewEncoder(writer).Encode(state.serveAPICall(payload))
 		case path == "/v0/management/openai-compatibility" && request.Method == http.MethodGet:
 			_ = json.NewEncoder(writer).Encode(map[string]any{"openai-compatibility": state.oaiProviders})
 		case strings.HasSuffix(path, "-api-key") && request.Method == http.MethodGet && state.providerList(strings.TrimSuffix(strings.TrimPrefix(path, "/v0/management/"), "-api-key")) != nil:
