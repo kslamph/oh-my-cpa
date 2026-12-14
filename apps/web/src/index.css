@@ -1511,6 +1511,12 @@ h1, h2, h3, h4 { font-family: inherit; }
 }
 .section-head.has-description { align-items: flex-start; }
 .section-head-main { min-width: 0; }
+.section-head-heading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
 .section-head-title {
   display: flex;
   align-items: baseline;
@@ -3345,6 +3351,10 @@ button.app-menu-group-title { position: relative; cursor: pointer; }
   padding: 20px;
 }
 
+.settings-group-body + .settings-list-rows {
+  border-top: var(--hairline) solid var(--border-soft);
+}
+
 .settings-field-control {
   width: 100%;
   margin-top: 2px;
@@ -3398,9 +3408,16 @@ button.app-menu-group-title { position: relative; cursor: pointer; }
 .settings-toggle-row.is-stacked .theme-preset-grid { width: 100%; }
 
 .settings-toggle-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: var(--text-body);
   font-weight: 400;
   color: var(--fg);
+}
+
+label.settings-toggle-title,
+.settings-toggle-title label {
   cursor: pointer;
 }
 
@@ -3423,41 +3440,43 @@ button.app-menu-group-title { position: relative; cursor: pointer; }
   width: auto;
 }
 
-.settings-toggle-row:has(.string-map-editor.has-rows),
-.settings-toggle-row:has(.pattern-rules-editor.has-rows) {
-  align-items: flex-start;
-}
-
 .settings-toggle-control.is-string,
 .settings-toggle-control.is-string_list,
+.settings-toggle-control.is-select,
 .settings-toggle-control.is-textarea,
 .settings-toggle-control.is-json_editor {
-  width: 380px;
+  width: min(380px, 52cqi);
 }
 
-.settings-toggle-control.is-string_map {
-  width: min(440px, 100%);
+.settings-toggle-control.is-string_map,
+.settings-toggle-control.is-pattern_rules,
+.settings-toggle-control.is-ice_servers {
+  width: auto;
 }
 
-.settings-toggle-control.is-pattern_rules {
-  width: min(500px, 100%);
+.settings-toggle-row:has(:is(.string-map-editor, .pattern-rules-editor, .ice-servers-editor).has-rows) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.settings-toggle-row:has(:is(.string-map-editor, .pattern-rules-editor, .ice-servers-editor).has-rows) > .settings-toggle-control {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
 }
 
 .settings-toggle-control.is-number {
   width: auto;
 }
 
-.settings-toggle-control.is-select {
-  width: 280px;
-}
-
-/* The config panel's select rows size their own picker. `Select` sizes to its content
-   width by default, so the longest option of the four-mode image-generation setting ("Disabled
-   everywhere (including /v1/images)") measured wider than the 280px column that owns its fill and
-   spilled out of it. Scoped by the `is-select` modifier the config renderer emits, which the OMC
+/* The config panel's select rows size their own picker to match sibling text inputs. `Select` sizes
+   to its content width by default, so long options would otherwise spill out of the column that
+   owns their fill. Scoped by the `is-select` modifier the config renderer emits, which the OMC
    settings page's rows do not carry: that page's own pickers size themselves (the timezone picker is
    440px) and are measured by their own browser scenario. */
-.settings-toggle-control.is-select [data-slot="select-trigger"] {
+.settings-toggle-control.is-select :is([data-slot="select-trigger"], [data-slot="combobox-trigger"]) {
   width: 100%;
 }
 
@@ -3469,7 +3488,7 @@ button.app-menu-group-title { position: relative; cursor: pointer; }
 
 .settings-field-control > [data-slot="input"] {
   width: 100%;
-  height: 36px;
+  height: 32px;
 }
 
 /* Number inputs: compact semantic width 132px + unit */
@@ -3483,14 +3502,14 @@ button.app-menu-group-title { position: relative; cursor: pointer; }
 .settings-number-control [data-slot="number-input"] {
   flex: 0 0 132px;
   width: 132px;
-  height: 36px;
+  height: 32px;
 }
 
-/* Select dropdowns */
-.settings-field-control [data-slot="select-trigger"] {
+/* Select dropdowns match their form-grid column width and standard 32px control height. */
+.settings-field-control :is([data-slot="select-trigger"], [data-slot="combobox-trigger"]) {
   width: 100%;
-  max-width: 280px;
-  height: 36px;
+  max-width: none;
+  height: 32px;
 }
 
 /* Free-form list fields wrap tags across lines across the full column width. */
@@ -3498,7 +3517,7 @@ button.app-menu-group-title { position: relative; cursor: pointer; }
 .settings-toggle-control.is-string_list :is([data-slot="combobox-trigger"], [data-slot="combobox-inline-tags"]) {
   width: 100%;
   max-width: none;
-  min-height: 36px;
+  min-height: 32px;
   height: auto;
 }
 
@@ -3566,6 +3585,7 @@ button.app-menu-group-title { position: relative; cursor: pointer; }
   .settings-toggle-control.is-string_list,
   .settings-toggle-control.is-string_map,
   .settings-toggle-control.is-pattern_rules,
+  .settings-toggle-control.is-ice_servers,
   .settings-toggle-control.is-select,
   .settings-toggle-control.is-textarea,
   .settings-toggle-control.is-json_editor {
@@ -3930,24 +3950,114 @@ button.app-menu-group-title { position: relative; cursor: pointer; }
 .action-menu-content {
   display: flex;
   flex-direction: column;
-  width: min(260px, calc(100vw - 40px));
+  /* `ActionMenu` narrows the room to the side of its trigger that has more of it. */
+  --action-menu-room: 100vw;
+  width: max-content;
+  min-width: 180px;
+  max-width: min(280px, calc(100vw - 32px), var(--action-menu-room));
   max-height: calc(100dvh - 96px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  gap: 4px;
 }
-.action-menu-content [data-slot="button"] {
-  min-height: 44px;
+
+/* One menu row for the whole console. A `DropdownMenu` item and a button listed in an `ActionMenu`
+   are the same row whatever variant the button carries on the page: no fill and no edge at rest, a
+   wash under the pointer or keyboard, a muted glyph before the name. A row is a target in a list
+   rather than a part of a line, so it stands taller than a control (36px) and a finger gets 44px.
+   It sits 4px inside its menu's `lg` corner, so its own corner is `md`. */
+.menu-row,
+.action-menu-content > [data-slot="button"] {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
   height: auto;
+  align-items: center;
   justify-content: flex-start;
-  white-space: normal;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  box-shadow: none;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--text-body);
+  font-weight: 400;
   text-align: start;
+  text-decoration: none;
+  white-space: normal;
+  outline: none;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
 }
+.menu-row-icon,
+.action-menu-content > [data-slot="button"] > [data-slot="button-icon"] {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  color: var(--muted);
+}
+.menu-row-icon svg,
+.action-menu-content > [data-slot="button"] > [data-slot="button-icon"] svg {
+  width: 16px; /* glyph */
+  height: 16px; /* glyph */
+}
+.menu-row[data-highlighted],
+button.menu-row:not(:disabled):hover,
+.action-menu-content > [data-slot="button"]:not(:disabled, [aria-disabled="true"]):hover {
+  background: var(--hover);
+}
+/* A Base UI menu moves focus as its highlight; a row that is a plain button is reached by Tab and
+   takes the keyboard's accent ring, which the reset above would otherwise take away. */
+button.menu-row:focus-visible,
+.action-menu-content > [data-slot="button"]:focus-visible {
+  box-shadow: var(--shadow-focus);
+}
+.menu-row[data-checked],
 .action-menu-content > [data-slot="button"][aria-pressed="true"] {
   background: var(--selected-inset);
-  font-weight: 600;
+  font-weight: 500;
 }
-.action-menu-label { padding: 4px 12px; font-size: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
+/* The highlight still has to show on the chosen row, where it is the keyboard's only mark: the
+   wash is laid over the selected fill rather than replaced by it. */
+.menu-row[data-checked][data-highlighted],
+.action-menu-content > [data-slot="button"][aria-pressed="true"]:not(:disabled, [aria-disabled="true"]):hover {
+  background: linear-gradient(var(--select-halo), var(--select-halo)), var(--selected-inset);
+}
+.menu-row[data-danger],
+.menu-row[data-danger] .menu-row-icon,
+.action-menu-content > [data-slot="button"][data-danger],
+.action-menu-content > [data-slot="button"][data-danger] > [data-slot="button-icon"] {
+  color: var(--danger);
+}
+.menu-row[data-danger][data-highlighted],
+.action-menu-content > [data-slot="button"][data-danger]:not(:disabled, [aria-disabled="true"]):hover {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.menu-row[data-disabled] {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+button.menu-row:disabled,
+.action-menu-content > [data-slot="button"]:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.action-menu-content > [data-slot="button"][aria-busy="true"] { cursor: progress; }
+@media (pointer: coarse) {
+  .menu-row,
+  .action-menu-content > [data-slot="button"] { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .menu-row[data-highlighted],
+  button.menu-row:focus-visible,
+  .action-menu-content > [data-slot="button"]:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+/* A caption naming the rows below it, set on the rows' text line. */
+.menu-label {
+  padding: 8px 10px 4px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
 
 @media (max-width: 640px) {
   :root { --app-header-height: 48px; }

@@ -16,6 +16,7 @@ export type ConfigSectionId =
 export type ConfigFieldType =
   | 'switch'
   | 'string'
+  | 'secret'
   | 'server_id'
   | 'number'
   | 'select'
@@ -109,7 +110,12 @@ export interface ConfigFieldOption {
   yamlValue?: unknown;
 }
 
-export type ConfigStringValidation = 'whole_second_duration' | 'positive_duration' | 'min_100ms_duration';
+export type ConfigStringValidation =
+  | 'whole_second_duration'
+  | 'positive_duration'
+  | 'trimmed_positive_duration'
+  | 'min_100ms_duration'
+  | 'http_header_value';
 
 export type ConfigNumberValidation = 'unit_interval';
 
@@ -303,6 +309,18 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
     fieldIds: ['modelsCatalog', 'modelsCodexCatalog', 'modelsDevinCatalog'],
   },
   {
+    id: 'grp_google_ultra',
+    sectionId: 'providers',
+    labelKey: 'cfg.grp_google_ultra',
+    descKey: 'cfg.grp_google_ultra_desc',
+    variant: 'form-grid',
+    fieldIds: [
+      'googleUltraClientId',
+      'googleUltraClientVersion',
+      'googleUltraClientSecret',
+    ],
+  },
+  {
     id: 'grp_codex_behavior',
     sectionId: 'providers',
     labelKey: 'cfg.grp_codex_behavior',
@@ -353,12 +371,14 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
       'claudeModelLevelCooling',
       'claudeToolSearch',
       'claudeServerSideFallback',
+      'claudeUpstreamRequestCompression',
       'claudeSessionDatePinDays',
       'claudeDisableCloakMode',
       'claudeCloakEntrypoint',
       'claudeCloakCacheTTL',
       'claudeCloakSystemPromptPrefix',
       'claudeCloakSystemPromptPrefixFile',
+      'claudeCloakCallerSystemAsReminder',
       'claudeDisableCloakingModelList',
       'claudeShowCodexCommentary',
     ],
@@ -418,6 +438,18 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
       'antigravitySensitiveWords',
       'antigravitySensitiveWordsReplace',
       'antigravitySensitivePatternsReplace',
+    ],
+  },
+  {
+    id: 'grp_meta_behavior',
+    sectionId: 'providers',
+    labelKey: 'cfg.grp_meta_behavior',
+    descKey: 'cfg.grp_meta_behavior_desc',
+    variant: 'settings-list',
+    fieldIds: [
+      'metaPoolEnabled',
+      'metaPoolIdleConnTimeout',
+      'metaPoolMaxIdleConnsPerHost',
     ],
   },
   {
@@ -603,7 +635,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'apiKeys',
     sectionId: 'connectivity',
     labelKey: 'cfg.f_api_keys',
-    descKey: 'cfg.f_api_keys_desc',
     yamlPath: ['access', 'api-keys'],
     type: 'api_keys',
     defaultValue: [],
@@ -638,7 +669,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'rmAllowRemote',
     sectionId: 'connectivity',
     labelKey: 'cfg.f_rm_allow_remote',
-    descKey: 'cfg.f_rm_allow_remote_desc',
     yamlPath: ['management', 'allow-remote'],
     type: 'switch',
     defaultValue: false,
@@ -707,7 +737,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'shutdownTimeout',
     sectionId: 'connectivity',
     labelKey: 'cfg.f_shutdown_timeout',
-    descKey: 'cfg.f_shutdown_timeout_desc',
     yamlPath: ['server', 'shutdown-timeout'],
     type: 'number',
     min: 0,
@@ -947,7 +976,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'routingSessionAffinityRebindOn',
     sectionId: 'network',
     labelKey: 'cfg.f_affinity_rebind_on',
-    descKey: 'cfg.f_affinity_rebind_on_desc',
     yamlPath: ['routing', 'session-affinity-rebind-on'],
     type: 'select',
     defaultValue: 'any',
@@ -981,7 +1009,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'saveCooldownStatus',
     sectionId: 'network',
     labelKey: 'cfg.f_save_cooldown_status',
-    descKey: 'cfg.f_save_cooldown_status_desc',
     yamlPath: ['routing', 'cooldown', 'save-cooldown-status'],
     type: 'switch',
     defaultValue: false,
@@ -1118,7 +1145,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'streamingSendKeepaliveBeforeFt',
     sectionId: 'streaming',
     labelKey: 'cfg.f_keepalive_before_ft',
-    descKey: 'cfg.f_keepalive_before_ft_desc',
     yamlPath: ['requests', 'streaming', 'send-keepalive-before-ft'],
     type: 'switch',
     defaultValue: false,
@@ -1271,7 +1297,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'codexSigninWithChatgptIdentifier',
     sectionId: 'providers',
     labelKey: 'cfg.f_codex_siwc_identifier',
-    descKey: 'cfg.f_codex_siwc_identifier_desc',
     yamlPath: ['oauth', 'providers', 'codex', 'signin-with-chatgpt-identifier'],
     type: 'string',
     placeholder: 'CLIProxyAPI',
@@ -1366,7 +1391,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'codexWebSearchCacheEnabled',
     sectionId: 'providers',
     labelKey: 'cfg.f_codex_web_search_cache',
-    descKey: 'cfg.f_codex_web_search_cache_desc',
     yamlPath: ['client', 'codex', 'web-search-result-cache', 'enabled'],
     type: 'switch',
     defaultValue: false,
@@ -1441,7 +1465,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'codexLiveIceServers',
     sectionId: 'providers',
     labelKey: 'cfg.f_codex_live_ice_servers',
-    descKey: 'cfg.f_codex_live_ice_servers_desc',
     yamlPath: ['oauth', 'providers', 'codex', 'live-media-relay', 'ice-servers'],
     type: 'ice_servers',
     defaultValue: [],
@@ -1543,6 +1566,16 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     keywords: ['claude', 'fallback', 'refusal', 'server-side-fallback', 'cloak', 'claude-opus-5-5', 'claude-opus-4-8', 'claude-fable-5-1', 'claude-opus-5'],
   },
   {
+    id: 'claudeUpstreamRequestCompression',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_claude_upstream_request_compression',
+    descKey: 'cfg.f_claude_upstream_request_compression_desc',
+    yamlPath: ['upstream', 'claude', 'upstream-request-compression'],
+    type: 'switch',
+    defaultValue: false,
+    keywords: ['claude', 'compression', 'gzip', 'request', 'anthropic'],
+  },
+  {
     id: 'claudeSessionDatePinDays',
     sectionId: 'providers',
     labelKey: 'cfg.f_claude_session_date_pin',
@@ -1597,7 +1630,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'claudeCloakCacheTTL',
     sectionId: 'providers',
     labelKey: 'cfg.f_claude_cloak_cache_ttl',
-    descKey: 'cfg.f_claude_cloak_cache_ttl_desc',
     yamlPath: ['upstream', 'claude', 'cloak', 'cache-ttl'],
     type: 'select',
     defaultValue: '',
@@ -1630,10 +1662,19 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     keywords: ['claude', 'cloak', 'system-prompt-prefix-file', 'system prompt', 'prefix', 'file', 'path'],
   },
   {
+    id: 'claudeCloakCallerSystemAsReminder',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_claude_cloak_caller_system_as_reminder',
+    descKey: 'cfg.f_claude_cloak_caller_system_as_reminder_desc',
+    yamlPath: ['upstream', 'claude', 'cloak', 'caller-system-as-reminder'],
+    type: 'switch',
+    defaultValue: false,
+    keywords: ['claude', 'cloak', 'caller-system-as-reminder', 'system-reminder', 'system prompt', 'prompt cache', 'cache', 'turn 1', 'turn 2'],
+  },
+  {
     id: 'claudeDisableCloakingModelList',
     sectionId: 'providers',
     labelKey: 'cfg.f_claude_cloaking_model_list',
-    descKey: 'cfg.f_claude_cloaking_model_list_desc',
     yamlPath: ['upstream', 'claude', 'disable-cloaking-model-list'],
     legacyYamlPath: ['oauth', 'providers', 'claude', 'claude-code', 'disable-cloaking-model-list'],
     type: 'switch',
@@ -1684,7 +1725,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'claudeHeaderAnthropicBetaAppend',
     sectionId: 'providers',
     labelKey: 'cfg.f_claude_beta_append',
-    descKey: 'cfg.f_claude_beta_append_desc',
     yamlPath: ['upstream', 'claude', 'header-defaults', 'anthropic-beta-append'],
     type: 'string_list',
     keywords: ['claude', 'anthropic-beta', 'beta', 'append', 'header'],
@@ -1693,7 +1733,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'claudeHeaderInjectDiagnostics',
     sectionId: 'providers',
     labelKey: 'cfg.f_claude_inject_diagnostics',
-    descKey: 'cfg.f_claude_inject_diagnostics_desc',
     yamlPath: ['upstream', 'claude', 'header-defaults', 'inject-diagnostics'],
     type: 'switch',
     defaultValue: true,
@@ -1742,7 +1781,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'antigravityRefreshLead',
     sectionId: 'providers',
     labelKey: 'cfg.f_ag_refresh_lead',
-    descKey: 'cfg.f_ag_refresh_lead_desc',
     yamlPath: ['oauth', 'providers', 'antigravity', 'refresh-lead'],
     type: 'string',
     placeholder: '5m',
@@ -1776,7 +1814,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'antigravityUserAgentPlatform',
     sectionId: 'providers',
     labelKey: 'cfg.f_ag_user_agent_platform',
-    descKey: 'cfg.f_ag_user_agent_platform_desc',
     yamlPath: ['oauth', 'providers', 'antigravity', 'user-agent-platform'],
     type: 'select',
     isSearchable: true,
@@ -1849,7 +1886,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'antigravityPoolReuseWithinTurn',
     sectionId: 'providers',
     labelKey: 'cfg.f_ag_pool_reuse_within_turn',
-    descKey: 'cfg.f_ag_pool_reuse_within_turn_desc',
     yamlPath: ['oauth', 'providers', 'antigravity', 'connection-pool', 'reuse-within-turn'],
     type: 'switch',
     defaultValue: false,
@@ -1894,6 +1930,67 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     yamlPath: ['oauth', 'providers', 'antigravity', 'sensitive-patterns-replace'],
     type: 'pattern_rules',
     keywords: ['antigravity', 'sensitive', 'patterns', 'regex', 're2', 'replace', 'sensitive-patterns-replace'],
+  },
+  {
+    id: 'googleUltraClientId',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_google_ultra_client_id',
+    descKey: 'cfg.f_google_ultra_client_id_desc',
+    yamlPath: ['oauth', 'providers', 'google-ultra', 'client-id'],
+    type: 'string',
+    keywords: ['google-ultra', 'google ai ultra', 'google', 'ultra', 'oauth', 'client-id', 'client id'],
+  },
+  {
+    id: 'googleUltraClientVersion',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_google_ultra_client_version',
+    descKey: 'cfg.f_google_ultra_client_version_desc',
+    yamlPath: ['oauth', 'providers', 'google-ultra', 'client-version'],
+    type: 'string',
+    stringValidation: 'http_header_value',
+    keywords: ['google-ultra', 'google ai ultra', 'google', 'ultra', 'oauth', 'client-version', 'client version', 'user-agent', 'x-goog-api-client'],
+  },
+  {
+    id: 'googleUltraClientSecret',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_google_ultra_client_secret',
+    descKey: 'cfg.f_google_ultra_client_secret_desc',
+    yamlPath: ['oauth', 'providers', 'google-ultra', 'client-secret'],
+    type: 'secret',
+    keywords: ['google-ultra', 'google ai ultra', 'google', 'ultra', 'oauth', 'client-secret', 'client secret', 'secret'],
+  },
+  {
+    id: 'metaPoolEnabled',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_meta_pool_enabled',
+    descKey: 'cfg.f_meta_pool_enabled_desc',
+    yamlPath: ['upstream', 'meta', 'connection-pool', 'enabled'],
+    type: 'switch',
+    defaultValue: false,
+    keywords: ['meta', 'muse', 'muse-code', 'connection', 'pool', 'http/1.1', 'keep-alive'],
+  },
+  {
+    id: 'metaPoolIdleConnTimeout',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_meta_pool_idle_timeout',
+    descKey: 'cfg.f_meta_pool_idle_timeout_desc',
+    yamlPath: ['upstream', 'meta', 'connection-pool', 'idle-conn-timeout'],
+    type: 'string',
+    placeholder: '60s',
+    stringValidation: 'trimmed_positive_duration',
+    keywords: ['meta', 'muse', 'muse-code', 'connection', 'pool', 'idle', 'timeout', 'keep-alive'],
+  },
+  {
+    id: 'metaPoolMaxIdleConnsPerHost',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_meta_pool_max_idle',
+    descKey: 'cfg.f_meta_pool_max_idle_desc',
+    yamlPath: ['upstream', 'meta', 'connection-pool', 'max-idle-conns-per-host'],
+    type: 'number',
+    min: Number.MIN_SAFE_INTEGER,
+    precision: 0,
+    defaultValue: 2,
+    keywords: ['meta', 'muse', 'muse-code', 'connection', 'pool', 'idle', 'connections', 'max'],
   },
   {
     id: 'xaiInjectXSearch',
@@ -1952,7 +2049,6 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     id: 'discoveryEnabled',
     sectionId: 'advanced',
     labelKey: 'cfg.f_discovery_enabled',
-    descKey: 'cfg.f_discovery_enabled_desc',
     yamlPath: ['server', 'discovery', 'enabled'],
     type: 'switch',
     defaultValue: false,

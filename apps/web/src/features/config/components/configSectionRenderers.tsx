@@ -3,6 +3,8 @@ import { Combobox } from '@/shared/components/ui/combobox';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
 import { Textarea } from '@/shared/components/ui/textarea';
+import { ClientMark } from '../../../shared/components/common/ClientMark';
+import { InfoHint } from '../../../shared/components/common/InfoHint';
 import { NumberInput } from '../../../shared/components/common/NumberInput';
 import { SearchSelect } from '../../../shared/components/common/SearchSelect';
 import { Switch } from '../../../shared/components/common/Switch';
@@ -20,10 +22,19 @@ import { type Document } from 'yaml';
 import { PayloadRulesEditor } from './PayloadRulesEditor';
 import { IceServersEditor } from './IceServersEditor';
 import { PatternRulesEditor } from './PatternRulesEditor';
+import { CONFIG_UNCHANGED_SENTINEL, SecretConfigField } from './SecretConfigField';
 import { ServerIdField } from './ServerIdField';
 import { StringMapEditor } from './StringMapEditor';
 import { getFieldSemanticValue } from './configDirty';
 import { formatConfigScalarIssue, parseStrictFiniteNumber, trimGoSpace } from './goDuration';
+import {
+  GOOGLE_ULTRA_FIELD_IDS,
+  GOOGLE_ULTRA_PRESETS,
+  GOOGLE_ULTRA_PRESET_BY_ID,
+  getGoogleUltraPreset,
+  matchGoogleUltraPreset,
+  type GoogleUltraPresetId,
+} from './googleUltraPresets';
 
 import type { useT } from '../../../shared/i18n';
 import {
@@ -82,7 +93,62 @@ export function sectionIcon(view: ConfigSectionContext, id: ConfigSectionId) {
 
 }
 
-export function renderFieldControl(view: ConfigSectionContext, field: ConfigFieldDefinition, disabled = false) {
+function resolveFieldGuidance(view: ConfigSectionContext, field: ConfigFieldDefinition) {
+  const labelText = view.t(field.labelKey);
+  const descText = field.descKey ? view.t(field.descKey) : '';
+  const isPeriodicWarn = field.id === 'kvStoreSyncMode' && view.getFieldValue(field) === 'periodic';
+  const query = view.searchQuery.trim().toLowerCase();
+  const isSearchDescMatch = Boolean(
+    query
+    && descText
+    && !labelText.toLowerCase().includes(query)
+    && descText.toLowerCase().includes(query),
+  );
+
+  if (isPeriodicWarn) {
+    const warnId = `desc-${field.id}`;
+    const inlineId = isSearchDescMatch ? `match-${field.id}` : undefined;
+    return {
+      labelText,
+      hintText: isSearchDescMatch ? '' : descText,
+      inlineText: isSearchDescMatch ? descText : '',
+      inlineId,
+      warnText: view.t('cfg.f_kv_store_sync_mode_periodic_warn'),
+      warnId,
+      describedBy: [inlineId, warnId].filter(Boolean).join(' ') || undefined,
+    };
+  }
+
+  if (isSearchDescMatch) {
+    const inlineId = `desc-${field.id}`;
+    return {
+      labelText,
+      hintText: '',
+      inlineText: descText,
+      inlineId,
+      warnText: '',
+      warnId: undefined,
+      describedBy: inlineId,
+    };
+  }
+
+  return {
+    labelText,
+    hintText: descText,
+    inlineText: '',
+    inlineId: undefined,
+    warnText: '',
+    warnId: undefined,
+    describedBy: undefined,
+  };
+}
+
+export function renderFieldControl(
+  view: ConfigSectionContext,
+  field: ConfigFieldDefinition,
+  disabled = false,
+  ariaDescribedBy?: string,
+) {
   disabled = disabled || field.isReadOnly === true;
   const {
     updateFieldInDoc,
@@ -91,7 +157,6 @@ export function renderFieldControl(view: ConfigSectionContext, field: ConfigFiel
   } = view;
 
   const val = getFieldValue(field);
-  const ariaDescribedBy = field.descKey ? `desc-${field.id}` : undefined;
 
   if (field.type === 'switch') {
     return (
@@ -125,6 +190,7 @@ export function renderFieldControl(view: ConfigSectionContext, field: ConfigFiel
         onChange={(e) => updateFieldInDoc(field, e.target.value)}
         onBlur={
           field.stringValidation === 'whole_second_duration'
+          || field.stringValidation === 'trimmed_positive_duration'
           || field.stringValidation === 'min_100ms_duration'
             ? (e) => {
                 const trimmed = trimGoSpace(e.target.value);
@@ -135,6 +201,22 @@ export function renderFieldControl(view: ConfigSectionContext, field: ConfigFiel
               }
             : undefined
         }
+      />
+    );
+  }
+
+  if (field.type === 'secret') {
+    const hasStoredSecret =
+      getFieldSemanticValue(view.serverDocRef.current, field) === CONFIG_UNCHANGED_SENTINEL;
+    return (
+      <SecretConfigField
+        field={field}
+        value={val}
+        hasStoredSecret={hasStoredSecret}
+        disabled={disabled}
+        ariaDescribedBy={ariaDescribedBy}
+        t={t}
+        onChange={(target, next) => updateFieldInDoc(target, next)}
       />
     );
   }
@@ -312,6 +394,7 @@ export function renderFieldControl(view: ConfigSectionContext, field: ConfigFiel
         field={field}
         value={val}
         disabled={disabled}
+        ariaDescribedBy={ariaDescribedBy}
         t={t}
         onChange={(target, next) => updateFieldInDoc(target, next)}
       />
@@ -366,13 +449,15 @@ export function renderGridField(view: ConfigSectionContext, field: ConfigFieldDe
     t,
   } = view;
 
-  const descText = field.descKey ? t(field.descKey) : '';
+  const { labelText, hintText, inlineText, inlineId, warnText, warnId, describedBy } = resolveFieldGuidance(view, field);
   const isFull =
     field.type === 'textarea' ||
     field.type === 'json_editor' ||
     field.type === 'string_map' ||
     field.type === 'pattern_rules' ||
+    field.type === 'ice_servers' ||
     field.type === 'server_id' ||
+    field.type === 'secret' ||
     field.id === 'proxyUrl' ||
     field.id === 'authDir' ||
     field.id === 'logDir' ||
@@ -384,45 +469,36 @@ export function renderGridField(view: ConfigSectionContext, field: ConfigFieldDe
     field.id === 'modelsDevinCatalog';
 
   if (field.type === 'switch') {
-    return (
-      <div key={field.id} className={`settings-field is-switch-field${isFull ? ' is-full' : ''}`}>
-        <div className="settings-field-switch-header">
-          <label htmlFor={`cfg-${field.id}`} className="settings-field-label">
-            <span>{t(field.labelKey)}</span>
-          </label>
-          <div className="settings-field-control is-switch">
-            {renderFieldControl(view, field, disabled)}
-          </div>
-        </div>
-        {descText ? (
-          <div id={`desc-${field.id}`} className="settings-field-desc">
-            {descText}
-          </div>
-        ) : null}
-      </div>
-    );
+    return renderToggleRow(view, field, disabled);
   }
 
   const scalarIssue = view.scalarFieldIssues[field.id];
   const scalarErrorText = scalarIssue ? formatConfigScalarIssue(scalarIssue, t) : '';
-  const isWarnDesc = field.id === 'kvStoreSyncMode' && view.getFieldValue(field) === 'periodic';
 
   return (
     <div key={field.id} className={`settings-field${isFull ? ' is-full' : ''}`}>
-      <label htmlFor={`cfg-${field.id}`} className="settings-field-label">
-        <span>{t(field.labelKey)}</span>
-      </label>
+      <div className="settings-field-heading">
+        <label htmlFor={`cfg-${field.id}`} className="settings-field-label glyph-label">
+          {labelText}
+        </label>
+        {hintText ? <InfoHint content={hintText} target={labelText} /> : null}
+      </div>
       <div className={`settings-field-control is-${field.type}`}>
-        {renderFieldControl(view, field, disabled)}
+        {renderFieldControl(view, field, disabled, describedBy)}
       </div>
       {scalarErrorText ? (
         <div id={`err-${field.id}`} className="settings-field-error" role="alert">
           {scalarErrorText}
         </div>
       ) : null}
-      {descText ? (
-        <div id={`desc-${field.id}`} className={isWarnDesc ? 'settings-field-desc is-warn' : 'settings-field-desc'}>
-          {descText}
+      {inlineText ? (
+        <div id={inlineId} className="settings-field-desc">
+          {inlineText}
+        </div>
+      ) : null}
+      {warnText ? (
+        <div id={warnId} className="settings-field-desc is-warn" role="status">
+          {warnText}
         </div>
       ) : null}
     </div>
@@ -436,7 +512,7 @@ export function renderToggleRow(view: ConfigSectionContext, field: ConfigFieldDe
     t,
   } = view;
 
-  const descText = field.descKey ? t(field.descKey) : '';
+  const { labelText, hintText, inlineText, inlineId, describedBy } = resolveFieldGuidance(view, field);
   const isStacked = field.type === 'textarea' || field.type === 'json_editor';
   const scalarIssue = view.scalarFieldIssues[field.id];
   const scalarErrorText = scalarIssue ? formatConfigScalarIssue(scalarIssue, t) : '';
@@ -444,12 +520,15 @@ export function renderToggleRow(view: ConfigSectionContext, field: ConfigFieldDe
   return (
     <div key={field.id} className={`settings-toggle-row${isStacked ? ' is-stacked' : ''}`}>
       <div className="settings-toggle-info">
-        <label htmlFor={`cfg-${field.id}`} className="settings-toggle-title">
-          {t(field.labelKey)}
-        </label>
-        {descText ? (
-          <div id={`desc-${field.id}`} className="settings-toggle-desc">
-            {descText}
+        <div className="settings-toggle-title">
+          <label htmlFor={`cfg-${field.id}`} className="glyph-label">
+            {labelText}
+          </label>
+          {hintText ? <InfoHint content={hintText} target={labelText} /> : null}
+        </div>
+        {inlineText ? (
+          <div id={inlineId} className="settings-toggle-desc">
+            {inlineText}
           </div>
         ) : null}
         {scalarErrorText ? (
@@ -459,7 +538,7 @@ export function renderToggleRow(view: ConfigSectionContext, field: ConfigFieldDe
         ) : null}
       </div>
       <div className={`settings-toggle-control is-${field.type}`}>
-        {renderFieldControl(view, field, disabled)}
+        {renderFieldControl(view, field, disabled, describedBy)}
       </div>
     </div>
   );
@@ -582,7 +661,7 @@ export function renderGroupPanel(view: ConfigSectionContext, grp: ConfigGroupDef
             descriptionId="desc-tlsEnable"
             extra={tlsEnableField && (!visibleFieldIds || visibleFieldIds.includes('tlsEnable')) && (
               <div className="settings-toggle-control is-switch">
-                {renderFieldControl(view, tlsEnableField)}
+                {renderFieldControl(view, tlsEnableField, false, grp.descKey ? 'desc-tlsEnable' : undefined)}
               </div>
             )}
           />
@@ -610,49 +689,118 @@ export function renderGroupPanel(view: ConfigSectionContext, grp: ConfigGroupDef
       );
     }
 
-    // Default: Form Grid variant
-    const hasHost = groupFields.some((f) => f.id === 'host');
-    const hasPort = groupFields.some((f) => f.id === 'port');
+    // Default: Form Grid variant.
+    // Boolean switches render in a separate toggle-list band below the grid so single-line
+    // switches never share a 2-column row with stacked label+input controls or sit sandwiched
+    // between input rows.
+    const gridFields = groupFields.filter((f) => f.type !== 'switch');
+    const switchFields = groupFields.filter((f) => f.type === 'switch');
+    const hasHost = gridFields.some((f) => f.id === 'host');
+    const hasPort = gridFields.some((f) => f.id === 'port');
     const hostField = ALL_CONFIG_FIELDS.find((f) => f.id === 'host');
     const portField = ALL_CONFIG_FIELDS.find((f) => f.id === 'port');
     const combineHostPort = hasHost && hasPort && !visibleFieldIds;
+    const googleUltraPresetExtra =
+      grp.id === 'grp_google_ultra'
+      && (!visibleFieldIds || GOOGLE_ULTRA_FIELD_IDS.every((id) => visibleFieldIds.includes(id)))
+        ? renderGoogleUltraPresetExtra(view)
+        : undefined;
 
     return (
       <div key={grp.id} id={groupAnchorId(grp.id)} className="settings-group">
-        <SectionHeading className="settings-group-head" title={t(grp.labelKey)} description={grp.descKey ? t(grp.descKey) : undefined} />
-        <div className="settings-group-body">
-          <div className="settings-form-grid">
-            {combineHostPort && hostField && portField && (
-              <div key="host-port-combo" className="settings-field-host-port">
-                <div className="settings-field">
-                  <label htmlFor="cfg-host" className="settings-field-label">
-                    <span>{t(hostField.labelKey)}</span>
-                  </label>
-                  <div className="settings-field-control">{renderFieldControl(view, hostField)}</div>
-                  {hostField.descKey ? (
-                    <div id="desc-host" className="settings-field-desc">
-                      {t(hostField.descKey)}
-                    </div>
-                  ) : null}
+        <SectionHeading
+          className={`settings-group-head${googleUltraPresetExtra ? ' has-preset' : ''}`}
+          title={t(grp.labelKey)}
+          description={grp.descKey ? t(grp.descKey) : undefined}
+          extra={googleUltraPresetExtra}
+        />
+        {gridFields.length > 0 && (
+          <div className="settings-group-body">
+            <div className="settings-form-grid">
+              {combineHostPort && hostField && portField && (
+                <div key="host-port-combo" className="settings-field-host-port">
+                  {renderGridField(view, hostField)}
+                  {renderGridField(view, portField)}
                 </div>
-                <div className="settings-field">
-                  <label htmlFor="cfg-port" className="settings-field-label">
-                    <span>{t(portField.labelKey)}</span>
-                  </label>
-                  <div className="settings-field-control">{renderFieldControl(view, portField)}</div>
-                  {portField.descKey ? (
-                    <div id="desc-port" className="settings-field-desc">
-                      {t(portField.descKey)}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            )}
-            {groupFields
-              .filter((f) => (combineHostPort ? f.id !== 'host' && f.id !== 'port' : true))
-              .map((f) => renderGridField(view, f))}
+              )}
+              {gridFields
+                .filter((f) => (combineHostPort ? f.id !== 'host' && f.id !== 'port' : true))
+                .map((f) => renderGridField(view, f))}
+            </div>
           </div>
-        </div>
+        )}
+        {switchFields.length > 0 && (
+          <div className="settings-list-rows">
+            {switchFields.map((f) => renderToggleRow(view, f))}
+          </div>
+        )}
       </div>
     );
+}
+
+function renderGoogleUltraPresetExtra(view: ConfigSectionContext) {
+  const clientIdField = ALL_CONFIG_FIELDS.find((f) => f.id === 'googleUltraClientId');
+  const clientVersionField = ALL_CONFIG_FIELDS.find((f) => f.id === 'googleUltraClientVersion');
+  const clientSecretField = ALL_CONFIG_FIELDS.find((f) => f.id === 'googleUltraClientSecret');
+  if (!clientIdField || !clientVersionField || !clientSecretField) return undefined;
+
+  const matchedPreset = matchGoogleUltraPreset({
+    clientId: view.getFieldValue(clientIdField),
+    clientVersion: view.getFieldValue(clientVersionField),
+    clientSecret: view.getFieldValue(clientSecretField),
+  });
+
+  const handlePresetChange = (nextId: GoogleUltraPresetId | undefined) => {
+    const preset = getGoogleUltraPreset(nextId);
+    if (!preset) return;
+    view.updateFieldsInDoc([
+      [clientIdField, preset.clientId],
+      [clientVersionField, preset.clientVersion],
+      [clientSecretField, preset.clientSecret],
+    ]);
+  };
+
+  return (
+    <Select<GoogleUltraPresetId>
+      id="cfg-google-ultra-preset"
+      className="google-ultra-preset-select"
+      value={matchedPreset?.id ?? null}
+      placeholder={view.t('cfg.google_ultra_preset_placeholder')}
+      prefix={
+        matchedPreset ? (
+          <span className="google-ultra-preset-prefix">{view.t('cfg.google_ultra_preset_label')}</span>
+        ) : undefined
+      }
+      aria-label={view.t('cfg.google_ultra_preset_label')}
+      popupMatchSelectWidth={false}
+      options={GOOGLE_ULTRA_PRESETS.map((preset) => ({
+        value: preset.id,
+        label: preset.label,
+      }))}
+      labelRender={({ value, label }) => (
+        <>
+          <span className="google-ultra-preset-mark" aria-hidden="true">
+            <ClientMark id={value} />
+          </span>
+          {label}
+        </>
+      )}
+      optionRender={({ value, label }) => {
+        const preset = GOOGLE_ULTRA_PRESET_BY_ID.get(value);
+        return (
+          <span className="google-ultra-preset-option">
+            <span className="google-ultra-preset-identity">
+              <span className="google-ultra-preset-mark" aria-hidden="true">
+                <ClientMark id={value} />
+              </span>
+              <span className="google-ultra-preset-name">{label}</span>
+            </span>
+            {preset && <span className="google-ultra-preset-version">{preset.clientVersion}</span>}
+          </span>
+        );
+      }}
+      onChange={(nextId: GoogleUltraPresetId | undefined) => handlePresetChange(nextId)}
+      data-testid="cfg-google-ultra-preset"
+    />
+  );
 }

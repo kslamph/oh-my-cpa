@@ -31,7 +31,7 @@ type keyGroupOrigin struct {
 var groupSharedFields = []string{
 	"base-url", "priority", "prefix", "proxy-url", "headers", "models",
 	"excluded-models", "disable-cooling", "request-retry", "request-scoped-errors",
-	"allow-vertex-signatures", "disable-image-generation",
+	"allow-vertex-signatures", "stream-function-call-arguments", "disable-image-generation",
 }
 
 // keyZeroOverrides are the shared settings whose absence CPA reads as the zero
@@ -41,14 +41,15 @@ var groupSharedFields = []string{
 // key-level value says that; a key that clears one of them is moved into a
 // group of its own instead.
 var keyZeroOverrides = map[string]any{
-	"priority":                float64(0),
-	"prefix":                  "",
-	"proxy-url":               "",
-	"headers":                 map[string]any{},
-	"models":                  []any{},
-	"excluded-models":         []any{},
-	"request-scoped-errors":   []any{},
-	"allow-vertex-signatures": false,
+	"priority":                       float64(0),
+	"prefix":                         "",
+	"proxy-url":                      "",
+	"headers":                        map[string]any{},
+	"models":                         []any{},
+	"excluded-models":                []any{},
+	"request-scoped-errors":          []any{},
+	"allow-vertex-signatures":        false,
+	"stream-function-call-arguments": false,
 }
 
 // GroupsPath is the v8 configuration path of the family's credential groups.
@@ -63,20 +64,26 @@ var OPENAI_COMPATIBILITY_GROUPS_PATH = []string{"api-keys", "openai-compatibilit
 // configValueAt reads one path of the v8 configuration view into output. An
 // absent path is not an error: it reports false.
 func (c *Client) configValueAt(ctx context.Context, path []string, output any) (bool, error) {
+	found, _, err := c.configValueAtWithMeta(ctx, path, output)
+	return found, err
+}
+
+func (c *Client) configValueAtWithMeta(ctx context.Context, path []string, output any) (bool, ResponseMeta, error) {
 	if c == nil {
-		return false, errors.New("CPA client is not initialized")
+		return false, ResponseMeta{}, errors.New("CPA client is not initialized")
 	}
 	request, err := c.newRequest(ctx, http.MethodGet, configPathEndpoint(path), nil, "")
 	if err != nil {
-		return false, err
+		return false, ResponseMeta{}, err
 	}
-	if _, err := c.do(request, output); err != nil {
+	meta, err := c.do(request, output)
+	if err != nil {
 		if isConfigPathMissing(err) {
-			return false, nil
+			return false, meta, nil
 		}
-		return false, err
+		return false, meta, err
 	}
-	return true, nil
+	return true, meta, nil
 }
 
 func isConfigPathMissing(err error) bool {
@@ -182,6 +189,16 @@ func editableConfigAPIKeys(family ConfigKeyFamily, runtime []ConfigAPIKey, group
 			if rawVal, has := rawKey["allow-vertex-signatures"]; has {
 				if allow, ok := rawVal.(bool); ok && !allow {
 					entry.explicitAllowVertexSignaturesFalse = true
+				}
+			}
+			if rawVal, has := rawKey["stream-function-call-arguments"]; has {
+				if streamArgs, ok := rawVal.(bool); ok && !streamArgs {
+					entry.explicitStreamFunctionCallArgumentsFalse = true
+				}
+			}
+			if rawVal, has := rawKey["http-to-websockets"]; has {
+				if httpToWS, ok := rawVal.(bool); ok && !httpToWS {
+					entry.explicitHTTPToWebsocketsFalse = true
 				}
 			}
 			entry.pool, err = storedConfigKeyPool(entry.origin.group, rawKey)
@@ -302,6 +319,12 @@ func regroupConfigKeys(family string, entries []ConfigAPIKey) ([]map[string]any,
 				if !entries[i].AllowVertexSignatures && entries[i].explicitAllowVertexSignaturesFalse {
 					key["allow-vertex-signatures"] = false
 				}
+				if !entries[i].StreamFunctionCallArguments && entries[i].explicitStreamFunctionCallArgumentsFalse {
+					key["stream-function-call-arguments"] = false
+				}
+				if !entries[i].HTTPToWebsockets && entries[i].explicitHTTPToWebsocketsFalse {
+					key["http-to-websockets"] = false
+				}
 				if err := entries[i].writeKeyPool(key); err != nil {
 					return nil, err
 				}
@@ -333,7 +356,17 @@ func regroupConfigKeys(family string, entries []ConfigAPIKey) ([]map[string]any,
 		} else if entries[i].pool != nil && entries[i].pool.hasGroup {
 			standalone["connection-pool"] = entries[i].pool.rawGroup
 		}
-		if err := entries[i].writeKeyPool(standalone["keys"].([]any)[0].(map[string]any)); err != nil {
+		standaloneKey := standalone["keys"].([]any)[0].(map[string]any)
+		if !entries[i].AllowVertexSignatures && entries[i].explicitAllowVertexSignaturesFalse {
+			standaloneKey["allow-vertex-signatures"] = false
+		}
+		if !entries[i].StreamFunctionCallArguments && entries[i].explicitStreamFunctionCallArgumentsFalse {
+			standaloneKey["stream-function-call-arguments"] = false
+		}
+		if !entries[i].HTTPToWebsockets && entries[i].explicitHTTPToWebsocketsFalse {
+			standaloneKey["http-to-websockets"] = false
+		}
+		if err := entries[i].writeKeyPool(standaloneKey); err != nil {
 			return nil, err
 		}
 		out = append(out, standalone)

@@ -204,7 +204,7 @@ it('edits Codex group and per-key disable_image_generation independently without
 
     // Switching away from codex via the protocol selector hides the controls and omits both overrides.
     fireEvent.click(screen.getByRole('button', { name: 'Open Codex' }));
-    fireEvent.click(await screen.findByRole('combobox', { name: 'Driver / Protocol' }));
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Driver / protocol' }));
     fireEvent.click(await screen.findByRole('option', { name: /Anthropic Messages/i }));
     expect(document.getElementById('api-connection-policy-image-generation')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -278,12 +278,12 @@ it('reads official DeepSeek and OpenRouter balances from a collapsed editor grou
   const view = renderWithOmc(<OfficialDraftHarness />, { client });
   try {
     fireEvent.click(screen.getByRole('button', { name: 'Open Create' }));
-    const baseUrlInput = await screen.findByLabelText(/Endpoint Base URL/i);
-    expect(screen.queryByRole('button', { name: /DeepSeek Balance/ })).toBeNull();
+    const baseUrlInput = await screen.findByRole('textbox', { name: 'Endpoint Base URL' });
+    expect(screen.queryByRole('button', { name: /DeepSeek balance/ })).toBeNull();
 
     // DeepSeek official endpoint adds a collapsed balance group that reads the draft key.
     fireEvent.change(baseUrlInput, { target: { value: 'https://api.deepseek.com/v1' } });
-    const deepseekHead = await screen.findByRole('button', { name: /DeepSeek Balance/ });
+    const deepseekHead = await screen.findByRole('button', { name: /DeepSeek balance/ });
     expect(deepseekHead.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(deepseekHead);
     const checkButton = await screen.findByRole('button', { name: 'Check balance' });
@@ -304,7 +304,7 @@ it('reads official DeepSeek and OpenRouter balances from a collapsed editor grou
     // and it points to where OpenRouter issues one.
     fireEvent.change(baseUrlInput, { target: { value: 'https://openrouter.ai/api/v1' } });
     expect(screen.queryByText('¥110.00')).toBeNull();
-    const openRouterHead = await screen.findByRole('button', { name: /OpenRouter Credits/ });
+    const openRouterHead = await screen.findByRole('button', { name: /OpenRouter credits/ });
     expect(screen.getByRole('button', { name: 'Check balance' }).hasAttribute('disabled')).toBe(true);
     expect(screen.getByText('Enter a management key to check the balance')).toBeTruthy();
     const createLink = screen.getByRole('link', { name: /Create a management key/ });
@@ -363,14 +363,14 @@ it('updates the focused DeepSeek balance tooltip when Beijing enters the lunch w
     const peakMarker = screen.getByTestId('deepseek-price-marker');
     expect(peakMarker.querySelector('svg.lucide-flame')).not.toBeNull();
     act(() => peakMarker.focus());
-    expect((await screen.findByRole('tooltip')).textContent).toBe('This period is a DeepSeek peak-price period.');
+    expect((await screen.findByRole('tooltip')).textContent).toBe('DeepSeek peak-price period');
     now.mockReturnValue(Date.parse('2027-01-04T04:00:00Z'));
     act(() => vi.advanceTimersByTime(15_000));
     expect(screen.getByRole('button', { name: /\(Off-peak price\)$/ })).toBe(badge);
     const offPeakMarker = screen.getByTestId('deepseek-price-marker');
     expect(offPeakMarker.querySelector('svg.lucide-leaf')).not.toBeNull();
     act(() => offPeakMarker.focus());
-    expect((await screen.findByRole('tooltip')).textContent).toBe('This period is a DeepSeek off-peak-price period.');
+    expect((await screen.findByRole('tooltip')).textContent).toBe('DeepSeek off-peak-price period');
     act(() => badge.focus());
     await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Current price (Beijing time)Off-peak price'));
     expect(screen.getByRole('dialog').querySelector('svg.lucide-leaf')).not.toBeNull();
@@ -401,11 +401,11 @@ it('keeps a price marker inside a phone action out of the focus order and reads 
     const marker = screen.getByTestId('deepseek-price-marker');
     expect(marker.hasAttribute('tabindex')).toBe(false);
     expect(marker.hasAttribute('aria-hidden')).toBe(true);
-    expect(document.getElementById('deepseek-price-test')?.textContent).toBe('This period is a DeepSeek peak-price period.');
+    expect(document.getElementById('deepseek-price-test')?.textContent).toBe('DeepSeek peak-price period');
     fireEvent.pointerDown(marker, { pointerType: 'touch' });
     fireEvent.click(marker);
     expect(onOpen).not.toHaveBeenCalled();
-    expect((await screen.findByRole('tooltip')).textContent).toBe('This period is a DeepSeek peak-price period.');
+    expect((await screen.findByRole('tooltip')).textContent).toBe('DeepSeek peak-price period');
   } finally {
     view.unmount();
     now.mockRestore();
@@ -1504,7 +1504,7 @@ it('reads OpenCode Go usage limits for a draft key into quota window cards', asy
     />,
   );
   try {
-    expect(screen.getByText('OpenCode Go Usage')).toBeTruthy();
+    expect(screen.getByText('OpenCode Go usage')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Check usage' }));
     expect(await screen.findByText('5-hour limit')).toBeTruthy();
     expect(screen.getByText('Weekly limit')).toBeTruthy();
@@ -1666,7 +1666,7 @@ it('routes manual drawer balance updates via live saved status even when editing
   const view = renderWithOmc(<DrawerLiveStatusHarness />, { client });
   try {
     fireEvent.click(screen.getByRole('button', { name: 'Open Disabled Drawer' }));
-    const balanceHead = await screen.findByRole('button', { name: /DeepSeek Balance/ });
+    const balanceHead = await screen.findByRole('button', { name: /DeepSeek balance/ });
     fireEvent.click(balanceHead);
     expect(await screen.findByText('¥10.00')).toBeTruthy();
 
@@ -1676,4 +1676,79 @@ it('routes manual drawer balance updates via live saved status even when editing
     fireEvent.click(screen.getByRole('button', { name: 'Check balance' }));
     expect(await screen.findByText('¥110.00')).toBeTruthy();
   } finally { view.unmount(); }
+});
+
+it('updates phone card transport description across state changes and opens edit from the card button', () => {
+  const originalMatchMedia = window.matchMedia;
+  vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+    matches: query.includes('max-width: 640px'),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }) as unknown as MediaQueryList);
+
+  const handleOpenEdit = vi.fn();
+  const baseRow: ProviderItem = {
+    id: 'codex-0',
+    family: 'codex',
+    name: 'Codex Relay',
+    protocol: 'OpenAI Responses',
+    base_url: 'https://relay.example.test/v1',
+    disabled: false,
+    key_configured: true,
+    behavior: { websockets: true, http_to_websockets: true },
+  };
+  function Harness() {
+    const [row, setRow] = React.useState(baseRow);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setRow((prev) => ({ ...prev, behavior: { websockets: false, http_to_websockets: false } }))}
+        >
+          Clear transport
+        </button>
+        <ApiConnectionTable
+          apiConnections={[row]}
+          isApiConnectionsLoading={false}
+          emptyText="Empty"
+          traffic={undefined}
+          providerIcons={{}}
+          toggleApiConnectionStatus={vi.fn().mockResolvedValue(true)}
+          busyApiConnectionIds={new Set()}
+          deleteApiConnectionMutation={{ mutate: vi.fn(), isPending: false } as never}
+          handleOpenEdit={handleOpenEdit}
+          setIconPickerOpen={vi.fn()}
+          setTargetApiConnectionForIcon={vi.fn()}
+          onRename={async () => true}
+        />
+      </>
+    );
+  }
+  const view = renderWithOmc(<Harness />);
+  try {
+    const editButton = screen.getByRole('button', { name: 'Edit: Codex Relay' });
+    const describedBy = editButton.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    const descriptionText = (describedBy ?? '')
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' ');
+    expect(descriptionText).toContain('downstream WebSocket requests');
+    expect(descriptionText).toContain('Converts plain HTTP /v1/responses requests onto the upstream Codex WebSocket transport');
+
+    fireEvent.click(editButton);
+    expect(handleOpenEdit).toHaveBeenCalledWith(baseRow);
+
+    // Clearing both transport flags removes the accessible transport description cleanly.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear transport' }));
+    expect(screen.getByRole('button', { name: 'Edit: Codex Relay' }).getAttribute('aria-describedby')).toBeNull();
+  } finally {
+    view.unmount();
+    window.matchMedia = originalMatchMedia;
+  }
 });

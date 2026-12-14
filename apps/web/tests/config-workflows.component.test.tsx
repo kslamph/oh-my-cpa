@@ -7,6 +7,7 @@ import { renderGroupPanel } from '../src/features/config/components/configSectio
 import { ConfigDirtyBar } from '../src/features/config/components/ConfigDirtyBar';
 import { ConfigOutline } from '../src/features/config/components/ConfigOutline';
 import { CONFIG_GROUPS } from '../src/shared/types/configSchema';
+import { getGoogleUltraPreset } from '../src/features/config/components/googleUltraPresets';
 import { I18nProvider, useT } from '../src/shared/i18n';
 import { ApiError, api } from '../src/shared/api/client';
 import type { ConfigScalarsResponse } from '../src/shared/types/configManagement';
@@ -59,7 +60,7 @@ it('adding a raw rule updates the actual configuration draft and exposes its sav
   try {
     const { container } = render(<React.StrictMode><I18nProvider><QueryClientProvider client={client}><ConfigPayloadDraft /></QueryClientProvider></I18nProvider></React.StrictMode>);
     await waitFor(() => expect(screen.getByTestId('payload-draft').textContent).toBe('requests: {}\n'));
-    const header = screen.getByRole('button', { name: /^Override Raw Rules/ });
+    const header = screen.getByRole('button', { name: /^Override raw rules/ });
     fireEvent.click(header);
     const panel = header.closest('[data-slot="accordion-item"]')!;
     fireEvent.click(panel.querySelector('[data-slot="accordion-panel"] button')!);
@@ -333,7 +334,7 @@ describe('ConfigOutline', () => {
   });
 });
 
-function ConfigServiceDraft() {
+function ConfigServiceDraft({ searchQuery = '' }: { searchQuery?: string }) {
   const draft = useConfigDraft();
   const t = useT();
   const serviceGroup = CONFIG_GROUPS.find((group) => group.id === 'grp_service')!;
@@ -348,7 +349,7 @@ function ConfigServiceDraft() {
           doc: draft.docRef.current,
           configuredKeyCount: 0,
           navigate: () => undefined,
-          searchQuery: '',
+          searchQuery,
           searchMatchedGroups: [],
           t,
         },
@@ -738,15 +739,23 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       expect(thresholdInput.value).toBe('');
       expect(screen.getByTestId('service-dirty').textContent).toBe('false');
 
-      const syncModeDesc = document.getElementById('desc-kvStoreSyncMode');
-      expect(syncModeDesc?.textContent).toContain('unused in Home mode');
-      expect(syncModeDesc?.textContent).toContain('losing unsynced writes or corrupting KV files');
-      expect(syncModeDesc?.classList.contains('is-warn')).toBe(false);
+      // Field explanation lives inside InfoHint while safe modes are active (no inline wall of text).
+      expect(document.getElementById('desc-kvStoreSyncMode')).toBeNull();
+      const syncModeHint = screen.getByRole('button', { name: 'More info: Local KV sync mode' });
+      fireEvent.pointerDown(syncModeHint, { pointerType: 'touch' });
+      fireEvent.click(syncModeHint);
+      const syncModeTip = await screen.findByText(/unused in Home mode/);
+      expect(syncModeTip.textContent).toContain('losing unsynced writes or corrupting KV files');
+      fireEvent.pointerDown(syncModeHint, { pointerType: 'touch' });
+      fireEvent.click(syncModeHint);
+      await waitFor(() => expect(screen.queryByText(/unused in Home mode/)).toBeNull());
 
-      // Selecting periodic highlights the crash/corruption risk warning without shifting layout.
+      // Selecting periodic surfaces the crash/corruption risk warning visibly inline.
       fireEvent.click(syncModeTrigger);
       fireEvent.click(await screen.findByRole('option', { name: 'periodic (timed background fsync)' }));
-      expect(syncModeDesc?.classList.contains('is-warn')).toBe(true);
+      const syncModeWarn = document.getElementById('desc-kvStoreSyncMode');
+      expect(syncModeWarn?.classList.contains('is-warn')).toBe(true);
+      expect(syncModeWarn?.textContent).toContain('losing unsynced writes or corrupting KV files');
 
       // Intervals below 100ms and thresholds outside [0, 1) show alerts and block saving.
       fireEvent.change(syncIntervalInput, { target: { value: '99ms' } });
@@ -787,12 +796,12 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
         'rev-1',
       );
       await waitFor(() => expect(screen.getByTestId('service-dirty').textContent).toBe('false'));
-      expect(syncModeDesc?.classList.contains('is-warn')).toBe(true);
+      expect(document.getElementById('desc-kvStoreSyncMode')?.classList.contains('is-warn')).toBe(true);
 
-      // Switching away from periodic clears the warning emphasis; explicit 0 is written as numeric 0.
+      // Switching away from periodic clears the inline warning; explicit 0 is written as numeric 0.
       fireEvent.click(syncModeTrigger);
       fireEvent.click(await screen.findByRole('option', { name: 'batch (coalesce concurrent fsyncs)' }));
-      expect(syncModeDesc?.classList.contains('is-warn')).toBe(false);
+      expect(document.getElementById('desc-kvStoreSyncMode')).toBeNull();
       fireEvent.change(thresholdInput, { target: { value: '0' } });
 
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -1038,6 +1047,58 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       client.clear();
     }
   });
+
+  it('reveals a field explanation inline only when the active search query matches the description rather than the label', async () => {
+    const initialYaml = 'server:\n  port: 8317\n';
+    const client = createTestQueryClient();
+    client.setQueryData(['management-config'], {
+      ...TEST_SCALARS_STUB,
+      revision: 'rev-1',
+      safe_yaml: initialYaml,
+      stored_layout: 'v8',
+    });
+
+    function SearchableServiceDraft() {
+      const [query, setQuery] = React.useState('bbolt');
+      return (
+        <>
+          <input
+            aria-label="Filter config fields"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <ConfigServiceDraft searchQuery={query} />
+        </>
+      );
+    }
+
+    try {
+      renderWithOmc(<SearchableServiceDraft />, { client, isStrict: true });
+      await screen.findByRole('combobox', { name: 'Local KV sync mode' });
+
+      // Query matches description ("bbolt") but not label: shown inline without repeating InfoHint.
+      const matchedDesc = document.getElementById('desc-kvStoreSyncMode');
+      expect(matchedDesc?.textContent).toContain('bbolt');
+      expect(matchedDesc?.classList.contains('is-warn')).toBe(false);
+      expect(screen.queryByRole('button', { name: 'More info: Local KV sync mode' })).toBeNull();
+
+      // Query matches description ("bbolt") while periodic is active: both the matched hint and crash warning render inline.
+      fireEvent.click(screen.getByRole('combobox', { name: 'Local KV sync mode' }));
+      fireEvent.click(await screen.findByRole('option', { name: 'periodic (timed background fsync)' }));
+      expect(document.getElementById('match-kvStoreSyncMode')?.textContent).toContain('bbolt');
+      expect(document.getElementById('desc-kvStoreSyncMode')?.classList.contains('is-warn')).toBe(true);
+      expect(screen.queryByRole('button', { name: 'More info: Local KV sync mode' })).toBeNull();
+
+      // Query matches the label ("Local KV"): matched hint collapses back to InfoHint while active periodic warning stays visible.
+      fireEvent.change(screen.getByLabelText('Filter config fields'), { target: { value: 'Local KV' } });
+      expect(document.getElementById('match-kvStoreSyncMode')).toBeNull();
+      expect(document.getElementById('desc-kvStoreSyncMode')?.classList.contains('is-warn')).toBe(true);
+      expect(screen.getByRole('button', { name: 'More info: Local KV sync mode' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'More info: Port' })).toBeNull();
+    } finally {
+      client.clear();
+    }
+  });
 });
 
 it('blocks an invalid Antigravity refresh lead and saves only the accepted lead and gzip threshold', async () => {
@@ -1066,8 +1127,8 @@ it('blocks an invalid Antigravity refresh lead and saves only the accepted lead 
   try {
     renderWithOmc(<ConfigProviderMapDraft saveRef={saveRef} />, { client, isStrict: true });
     await waitFor(() => expect(screen.getByTestId('provider-map-draft').textContent).toBe(initialYaml));
-    const lead = screen.getByLabelText('Token Refresh Lead Time');
-    const gzip = screen.getByLabelText<HTMLInputElement>('Request Compression Threshold');
+    const lead = screen.getByLabelText('Token refresh lead time');
+    const gzip = screen.getByLabelText<HTMLInputElement>('Request compression threshold');
     expect(gzip.value).toBe('-1');
 
     fireEvent.change(lead, { target: { value: ' 500ms ' } });
@@ -1095,4 +1156,371 @@ it('blocks an invalid Antigravity refresh lead and saves only the accepted lead 
     patchSpy.mockRestore();
     client.clear();
   }
+});
+
+describe('Config form-grid layout separation', () => {
+  it('separates switches into .settings-list-rows below .settings-form-grid across every mixed form-grid group, handles switch-only search matches, and toggles .has-rows on IceServersEditor', async () => {
+    const client = createTestQueryClient();
+    client.setQueryData(['management-config'], {
+      ...TEST_SCALARS_STUB,
+      revision: 'fixture-r1',
+      safe_yaml: 'server:\n  host: 0.0.0.0\n  port: 8317\nrouting:\n  strategy: round-robin\n',
+      stored_layout: 'v8',
+    });
+
+    function MixedGroupsHarness() {
+      const draft = useConfigDraft();
+      const t = useT();
+      const [visibleOnlySwitch, setVisibleOnlySwitch] = React.useState(false);
+      const view = {
+        ...draft,
+        doc: draft.docRef.current,
+        configuredKeyCount: 0,
+        navigate: () => undefined,
+        searchMatchedGroups: [],
+        t,
+      };
+      const groupIds = ['grp_service', 'grp_routing_affinity', 'grp_streaming_transport', 'grp_claude_headers', 'grp_codex_live_relay'];
+      return (
+        <>
+          <button type="button" onClick={() => setVisibleOnlySwitch((prev) => !prev)}>
+            Toggle switch-only filter
+          </button>
+          {groupIds.map((id) => {
+            const group = CONFIG_GROUPS.find((item) => item.id === id)!;
+            return renderGroupPanel(
+              view,
+              group,
+              visibleOnlySwitch && id === 'grp_service' ? ['kvStoreDisabled'] : undefined,
+              visibleOnlySwitch ? 'search' : 'section',
+            );
+          })}
+        </>
+      );
+    }
+
+    try {
+      const { container } = renderWithOmc(<MixedGroupsHarness />, { client, isStrict: true });
+      await screen.findByLabelText('Host');
+
+      for (const id of ['grp_service', 'grp_routing_affinity', 'grp_streaming_transport', 'grp_claude_headers']) {
+        const card = container.querySelector(`#cfg-group-${id}`)!;
+        expect(card).toBeTruthy();
+        const formGrid = card.querySelector('.settings-form-grid')!;
+        const toggleList = card.querySelector('.settings-list-rows')!;
+        expect(formGrid).toBeTruthy();
+        expect(toggleList).toBeTruthy();
+        // No switch ever renders inside the 2-column form grid.
+        expect(formGrid.querySelectorAll('[role="switch"]')).toHaveLength(0);
+        // Every switch for the group lives in the separated toggle-list band below the grid.
+        expect(toggleList.querySelectorAll('[role="switch"]').length).toBeGreaterThan(0);
+      }
+
+      // IceServersEditor starts compact (without .has-rows) and stacks (.has-rows) once a server is added.
+      const relayCard = container.querySelector('#cfg-group-grp_codex_live_relay')!;
+      expect(relayCard.querySelector('.ice-servers-editor')?.classList.contains('has-rows')).toBe(false);
+      fireEvent.click(within(relayCard as HTMLElement).getByRole('button', { name: /Add server/i }));
+      expect(relayCard.querySelector('.ice-servers-editor')?.classList.contains('has-rows')).toBe(true);
+
+      // When a search matches only a switch in a form-grid group, the empty grid body is omitted.
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle switch-only filter' }));
+      const serviceCard = container.querySelector('#cfg-group-grp_service')!;
+      expect(serviceCard.querySelector('.settings-group-body')).toBeNull();
+      expect(serviceCard.querySelectorAll('.settings-list-rows [role="switch"]')).toHaveLength(1);
+    } finally {
+      client.clear();
+    }
+  });
+
+  it('manages Google AI Ultra client-secret keep/replace/clear transitions and rejects HTTP control chars in client-version', async () => {
+    const patchSpy = vi.spyOn(api, 'patchConfig');
+    const getScalarsSpy = vi.spyOn(api, 'getConfigScalars');
+    const saveRef: React.MutableRefObject<(() => Promise<unknown>) | null> = { current: null };
+    const initialYaml = [
+      'oauth:',
+      '  providers:',
+      '    google-ultra:',
+      '      client-id: initial-client-id',
+      '      client-secret: __OMCPA_UNCHANGED__',
+      '      client-version: 1.2.3',
+      '',
+    ].join('\n');
+    const client = createTestQueryClient();
+    client.setQueryData(['management-config'], {
+      ...TEST_SCALARS_STUB,
+      revision: 'fixture-r1',
+      safe_yaml: initialYaml,
+      stored_layout: 'v8',
+    });
+
+    function GoogleUltraHarness() {
+      const draft = useConfigDraft();
+      const t = useT();
+      const group = CONFIG_GROUPS.find((item) => item.id === 'grp_google_ultra')!;
+      saveRef.current = draft.saveConfig;
+      return (
+        <>
+          {renderGroupPanel(
+            { ...draft, doc: draft.docRef.current, configuredKeyCount: 0, navigate: () => undefined, searchMatchedGroups: [], t },
+            group,
+          )}
+          <output data-testid="ultra-dirty">{String(draft.isDirty)}</output>
+          <output data-testid="ultra-errors">{String(draft.hasConfigErrors)}</output>
+        </>
+      );
+    }
+
+    try {
+      renderWithOmc(<GoogleUltraHarness />, { client, isStrict: true });
+      const masked = (await screen.findByTestId('cfg-secret-masked-googleUltraClientSecret')) as HTMLInputElement;
+      expect(masked.value).toBe('••••••••');
+      expect(masked.disabled).toBe(true);
+      expect(screen.getByTestId('ultra-dirty').textContent).toBe('false');
+
+      // Entering replace mode without typing retains the sentinel and keeps the draft clean.
+      fireEvent.click(screen.getByTestId('cfg-secret-replace-googleUltraClientSecret'));
+      const secretInput = screen.getByTestId('cfg-secret-input-googleUltraClientSecret') as HTMLInputElement;
+      expect(secretInput.value).toBe('');
+      expect(screen.getByTestId('ultra-dirty').textContent).toBe('false');
+
+      // Pressing Escape cancels replacement and restores keyboard focus to the Replace button.
+      fireEvent.keyDown(secretInput, { key: 'Escape' });
+      const replaceBtnAfterCancel = await screen.findByTestId('cfg-secret-replace-googleUltraClientSecret');
+      expect(document.activeElement).toBe(replaceBtnAfterCancel);
+
+      // Re-entering replace mode and typing shows a translated clear button and marks the draft dirty.
+      fireEvent.click(replaceBtnAfterCancel);
+      const nextSecretInput = screen.getByTestId('cfg-secret-input-googleUltraClientSecret') as HTMLInputElement;
+      fireEvent.change(nextSecretInput, { target: { value: 'GOCSPX-new-secret' } });
+      expect(screen.getByTestId('ultra-dirty').textContent).toBe('true');
+      const clearBtn = nextSecretInput.parentElement?.querySelector<HTMLButtonElement>('[data-slot="input-clear"]');
+      expect(clearBtn?.getAttribute('aria-label')).toBe('Clear');
+
+      // Entering an HTTP control character in client-version surfaces an error and blocks saving.
+      const versionInput = screen.getByLabelText('Client version') as HTMLInputElement;
+      fireEvent.change(versionInput, { target: { value: '1.2.3\x7f' } });
+      expect(screen.getByTestId('ultra-errors').textContent).toBe('true');
+      expect(screen.getByRole('alert').textContent).toContain('HTTP control characters');
+      await act(async () => { await saveRef.current?.(); });
+      expect(patchSpy).not.toHaveBeenCalled();
+
+      // Restoring a valid client-version lets the secret replacement save cleanly.
+      fireEvent.change(versionInput, { target: { value: '1.2.3' } });
+      expect(screen.getByTestId('ultra-errors').textContent).toBe('false');
+      patchSpy.mockResolvedValueOnce({ status: 'ok', revision: 'fixture-r2', safe_yaml: initialYaml });
+      getScalarsSpy.mockResolvedValueOnce({
+        ...TEST_SCALARS_STUB,
+        revision: 'fixture-r2',
+        safe_yaml: initialYaml,
+        stored_layout: 'v8',
+      });
+      await act(async () => { await saveRef.current?.(); });
+      expect(patchSpy).toHaveBeenCalledWith(
+        [{ path: ['oauth', 'providers', 'google-ultra', 'client-secret'], value: 'GOCSPX-new-secret' }],
+        'fixture-r1',
+      );
+      await waitFor(() => expect(screen.getByTestId('cfg-secret-masked-googleUltraClientSecret')).toBeTruthy());
+
+      // Clearing schedules explicit removal and can be cancelled back to the kept state.
+      fireEvent.click(screen.getByTestId('cfg-secret-clear-googleUltraClientSecret'));
+      expect(screen.getByTestId('cfg-secret-cleared-googleUltraClientSecret')).toBeTruthy();
+      expect(screen.getByTestId('ultra-dirty').textContent).toBe('true');
+      fireEvent.click(screen.getByTestId('cfg-secret-keep-googleUltraClientSecret'));
+      expect(screen.getByTestId('cfg-secret-masked-googleUltraClientSecret')).toBeTruthy();
+      expect(screen.getByTestId('ultra-dirty').textContent).toBe('false');
+    } finally {
+      patchSpy.mockRestore();
+      getScalarsSpy.mockRestore();
+      client.clear();
+    }
+  });
+
+  it('applies built-in Google AI Ultra client presets across unconfigured and stored-secret states', async () => {
+    const patchSpy = vi.spyOn(api, 'patchConfig');
+    const getScalarsSpy = vi.spyOn(api, 'getConfigScalars');
+    const openCode = getGoogleUltraPreset('opencode')!;
+    const openClaw = getGoogleUltraPreset('openclaw')!;
+    const saveRef: React.MutableRefObject<(() => Promise<unknown>) | null> = { current: null };
+    const discardRef: React.MutableRefObject<(() => void) | null> = { current: null };
+    const client = createTestQueryClient();
+    client.setQueryData(['management-config'], {
+      ...TEST_SCALARS_STUB,
+      revision: 'preset-r1',
+      safe_yaml: 'server:\n  port: 8317\n',
+      stored_layout: 'v8',
+    });
+
+    function PresetHarness() {
+      const draft = useConfigDraft();
+      const t = useT();
+      const [partialFilter, setPartialFilter] = React.useState(false);
+      const group = CONFIG_GROUPS.find((item) => item.id === 'grp_google_ultra')!;
+      saveRef.current = draft.saveConfig;
+      discardRef.current = draft.handleDiscardChanges;
+      return (
+        <>
+          <button type="button" onClick={() => setPartialFilter((prev) => !prev)}>
+            Toggle partial search
+          </button>
+          {renderGroupPanel(
+            { ...draft, doc: draft.docRef.current, configuredKeyCount: 0, navigate: () => undefined, searchMatchedGroups: [], t },
+            group,
+            partialFilter ? ['googleUltraClientVersion'] : undefined,
+          )}
+          <output data-testid="preset-dirty">{String(draft.isDirty)}</output>
+        </>
+      );
+    }
+
+    try {
+      renderWithOmc(<PresetHarness />, { client, isStrict: true });
+      const trigger = await screen.findByTestId('cfg-google-ultra-preset');
+      expect(trigger.textContent).toContain('Apply client preset');
+
+      // Pick OpenCode from an unconfigured block -> fills all 3 fields and marks draft dirty.
+      fireEvent.click(trigger);
+      const openCodeOption = await screen.findByRole('option', { name: /OpenCode/ });
+      expect(openCodeOption.querySelector('.google-ultra-preset-mark [data-remote-image]')).toBeTruthy();
+      const ohMyPiOption = screen.getByRole('option', { name: /Oh-My-Pi/ });
+      const ohMyPiMark = ohMyPiOption.querySelector('.google-ultra-preset-mark svg[data-mark="oh-my-pi"]');
+      expect(ohMyPiMark).toBeTruthy();
+      expect(ohMyPiMark?.querySelector('linearGradient')?.id).toBeTruthy();
+      fireEvent.click(openCodeOption);
+
+      expect((screen.getByLabelText('Client ID') as HTMLInputElement).value).toBe(openCode.clientId);
+      expect((screen.getByLabelText('Client version') as HTMLInputElement).value).toBe(openCode.clientVersion);
+      expect((screen.getByTestId('cfg-secret-input-googleUltraClientSecret') as HTMLInputElement).value).toBe(openCode.clientSecret);
+      expect(screen.getByTestId('preset-dirty').textContent).toBe('true');
+      const selectedTrigger = screen.getByTestId('cfg-google-ultra-preset');
+      expect(selectedTrigger.textContent).toContain('OpenCode');
+      expect(selectedTrigger.querySelector('.google-ultra-preset-mark [data-remote-image]')).toBeTruthy();
+
+      // Save sends all 3 fields and retains OpenCode match when server returns redacted sentinel.
+      const savedOpenCodeYaml = [
+        'server:',
+        '  port: 8317',
+        'oauth:',
+        '  providers:',
+        '    google-ultra:',
+        `      client-id: ${openCode.clientId}`,
+        '      client-secret: __OMCPA_UNCHANGED__',
+        `      client-version: ${openCode.clientVersion}`,
+        '',
+      ].join('\n');
+      patchSpy.mockResolvedValueOnce({ status: 'ok', revision: 'preset-r2', safe_yaml: savedOpenCodeYaml });
+      getScalarsSpy.mockResolvedValueOnce({
+        ...TEST_SCALARS_STUB,
+        revision: 'preset-r2',
+        safe_yaml: savedOpenCodeYaml,
+        stored_layout: 'v8',
+      });
+      await act(async () => { await saveRef.current?.(); });
+
+      expect(patchSpy).toHaveBeenCalledWith(
+        [
+          {
+            path: ['oauth'],
+            value: {
+              providers: {
+                'google-ultra': {
+                  'client-id': openCode.clientId,
+                  'client-version': openCode.clientVersion,
+                  'client-secret': openCode.clientSecret,
+                },
+              },
+            },
+          },
+        ],
+        'preset-r1',
+      );
+      await waitFor(() => expect(screen.getByTestId('cfg-secret-masked-googleUltraClientSecret')).toBeTruthy());
+      expect(screen.getByTestId('preset-dirty').textContent).toBe('false');
+      expect(screen.getByTestId('cfg-google-ultra-preset').textContent).toContain('OpenCode');
+
+      // Switching to OpenClaw over a stored secret switches SecretConfigField into replacement mode with OpenClaw's secret.
+      const triggerAfterSave = screen.getByTestId('cfg-google-ultra-preset');
+      fireEvent.click(triggerAfterSave);
+      fireEvent.click(await screen.findByRole('option', { name: /OpenClaw/ }));
+
+      expect((screen.getByLabelText('Client ID') as HTMLInputElement).value).toBe(openClaw.clientId);
+      expect((screen.getByLabelText('Client version') as HTMLInputElement).value).toBe(openClaw.clientVersion);
+      const replacedSecret = screen.getByTestId('cfg-secret-input-googleUltraClientSecret') as HTMLInputElement;
+      expect(replacedSecret.value).toBe(openClaw.clientSecret);
+      expect(document.activeElement).not.toBe(replacedSecret);
+      expect(screen.getByTestId('preset-dirty').textContent).toBe('true');
+
+      // Discarding restores the masked stored secret and previous OpenCode preset match.
+      act(() => { discardRef.current?.(); });
+      await waitFor(() => expect(screen.getByTestId('cfg-secret-masked-googleUltraClientSecret')).toBeTruthy());
+      expect(screen.getByTestId('cfg-google-ultra-preset').textContent).toContain('OpenCode');
+      expect(screen.getByTestId('preset-dirty').textContent).toBe('false');
+
+      // Narrowing the group via search hides the preset selector so hidden fields cannot be mutated silently.
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle partial search' }));
+      expect(screen.queryByTestId('cfg-google-ultra-preset')).toBeNull();
+    } finally {
+      patchSpy.mockRestore();
+      getScalarsSpy.mockRestore();
+      client.clear();
+    }
+  });
+
+  it('preserves pre-existing negative or >100 Meta max-idle values on focus/blur without dirtying the draft', async () => {
+    function MetaPoolHarness() {
+      const draft = useConfigDraft();
+      const t = useT();
+      const group = CONFIG_GROUPS.find((item) => item.id === 'grp_meta_behavior')!;
+      return (
+        <>
+          {renderGroupPanel(
+            { ...draft, doc: draft.docRef.current, configuredKeyCount: 0, navigate: () => undefined, searchMatchedGroups: [], t },
+            group,
+          )}
+          <output data-testid="meta-dirty">{String(draft.isDirty)}</output>
+          <output data-testid="meta-errors">{String(draft.hasConfigErrors)}</output>
+        </>
+      );
+    }
+
+    for (const initialCount of [-1, 200]) {
+      const initialYaml = [
+        'upstream:',
+        '  meta:',
+        '    connection-pool:',
+        `      max-idle-conns-per-host: ${initialCount}`,
+        '',
+      ].join('\n');
+      const client = createTestQueryClient();
+      client.setQueryData(['management-config'], {
+        ...TEST_SCALARS_STUB,
+        revision: `meta-${initialCount}`,
+        safe_yaml: initialYaml,
+        stored_layout: 'v8',
+      });
+
+      const view = renderWithOmc(<MetaPoolHarness />, { client, isStrict: true });
+      try {
+        const maxIdleInput = (await screen.findByLabelText('Max idle connections per host')) as HTMLInputElement;
+        expect(maxIdleInput.value).toBe(String(initialCount));
+        expect(screen.getByTestId('meta-dirty').textContent).toBe('false');
+
+        // Tabbing through without editing must not rewrite -1 or 200 or dirty the draft.
+        fireEvent.focus(maxIdleInput);
+        fireEvent.blur(maxIdleInput);
+        expect(maxIdleInput.value).toBe(String(initialCount));
+        expect(screen.getByTestId('meta-dirty').textContent).toBe('false');
+        expect(screen.getByTestId('meta-errors').textContent).toBe('false');
+
+        // Editing still enforces integer precision (precision: 0) and marks the draft dirty.
+        fireEvent.focus(maxIdleInput);
+        fireEvent.change(maxIdleInput, { target: { value: '4.6' } });
+        fireEvent.blur(maxIdleInput);
+        expect(maxIdleInput.value).toBe('5');
+        expect(screen.getByTestId('meta-dirty').textContent).toBe('true');
+      } finally {
+        view.unmount();
+        client.clear();
+      }
+    }
+  });
 });

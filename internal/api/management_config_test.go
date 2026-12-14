@@ -14,6 +14,7 @@ import (
 	"github.com/oh-my-cpa/oh-my-cpa/internal/cpa/configyaml"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/cpa/management"
 	"github.com/oh-my-cpa/oh-my-cpa/internal/pluginregistry"
+	"github.com/oh-my-cpa/oh-my-cpa/internal/release"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1429,5 +1430,193 @@ func TestManagementConfigSourceJSONEscapingHeadroomAndYAMLSizeLimit(t *testing.T
 	resp, body = doJSON(t, client, http.MethodPut, baseURL+"/omc/api/v1/management/config/source", string(tooLargeBody))
 	if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(string(body), requestTooLargeCode) {
 		t.Fatalf("oversized YAML status = %d body %s, want 413 request_too_large", resp.StatusCode, body)
+	}
+}
+
+func TestSavingGitHubTokenResetsReleaseCheckFloor(t *testing.T) {
+	t.Parallel()
+	fixture := &configFixtureCPA{}
+	feed := newStubFeed()
+	feed.fail["router-for-me/CLIProxyAPI"] = fmt.Errorf("release feed refused the configured GitHub token (server.github-token): status 403")
+
+	client, baseURL, _ := startDashboardTestServer(t, fixture.serve, func(h *Handler) {
+		releaseService, err := release.New(release.Options{
+			Repository:    h.repo,
+			OMCRepository: "WizisCool/oh-my-cpa",
+			CPARepository: "router-for-me/CLIProxyAPI",
+			Client:        feed,
+		})
+		if err != nil {
+			t.Fatalf("build release service: %v", err)
+		}
+		h.SetRelease(releaseService)
+	})
+
+	checkUpdates := func() SystemCheckUpdatesResponseDTO {
+		t.Helper()
+		resp, payload := doJSON(t, client, http.MethodPost, baseURL+"/omc/api/v1/management/system/check-updates", "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("check-updates = %d %s", resp.StatusCode, payload)
+		}
+		var out SystemCheckUpdatesResponseDTO
+		if err := json.Unmarshal(payload, &out); err != nil {
+			t.Fatalf("decode check-updates: %v", err)
+		}
+		return out
+	}
+
+	// First check fails for CPA and arms the 15-minute floor.
+	first := checkUpdates()
+	if first.ServedFromCache || first.CPAVersion.CheckError == "" {
+		t.Fatalf("first check = %+v, want live check with CPA failure", first)
+	}
+
+	// Immediate retry stays cached inside the floor.
+	second := checkUpdates()
+	if !second.ServedFromCache || second.CPAVersion.CheckError == "" {
+		t.Fatalf("second check = %+v, want cached failure inside floor", second)
+	}
+
+	// Updating server.github-token resets the check floor so the next check hits the feed immediately.
+	_, initPayload := getJSON(t, client, baseURL+"/omc/api/v1/management/github-token")
+	var initial GitHubTokenStatusDTO
+	if err := json.Unmarshal(initPayload, &initial); err != nil {
+		t.Fatal(err)
+	}
+	delete(feed.fail, "router-for-me/CLIProxyAPI")
+	saveResp, savePayload := doJSON(t, client, http.MethodPut, baseURL+"/omc/api/v1/management/github-token", mustJSON(map[string]any{
+		"token": "ghp_fixed_token_1234567890", "cpa_revision": initial.CPARevision,
+	}))
+	if saveResp.StatusCode != http.StatusOK {
+		t.Fatalf("save github token = %d %s", saveResp.StatusCode, savePayload)
+	}
+
+	third := checkUpdates()
+	if third.ServedFromCache || third.CPAVersion.CheckError != "" || third.CPAVersion.LatestVersion != "v7.3.7" {
+		t.Fatalf("post-token-save check = %+v, want live recovery to v7.3.7", third)
+	}
+
+	// Subsequent click is throttled again by the re-armed floor.
+	fourth := checkUpdates()
+	if !fourth.ServedFromCache {
+		t.Fatalf("fourth check = %+v, want cached after floor re-armed", fourth)
+	}
+
+	if !touchesGitHubTokenPath([]string{"server"}) || !touchesGitHubTokenPath([]string{"server.github-token"}) || touchesGitHubTokenPath([]string{"server.port"}) {
+		t.Fatal("touchesGitHubTokenPath must match server-map replacements and exact server.github-token only")
+	}
+}
+
+func TestManagementConfigPatchAndReadMetaConnectionPool(t *testing.T) {
+	t.Parallel()
+	fixture := &configFixtureCPA{
+		yamlData: configFixtureYAML,
+	}
+	client, baseURL, _ := startDashboardTestServer(t, fixture.serve)
+
+	body, err := json.Marshal(map[string]any{
+		"revision": configyaml.ComputeRevision(configFixtureYAML),
+		"changes": []management.ConfigChange{
+			{Path: []string{"upstream", "meta", "connection-pool", "enabled"}, Value: true},
+			{Path: []string{"upstream", "meta", "connection-pool", "idle-conn-timeout"}, Value: "90s"},
+			{Path: []string{"upstream", "meta", "connection-pool", "max-idle-conns-per-host"}, Value: 0},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, payload := doJSON(t, client, http.MethodPatch, baseURL+"/omc/api/v1/management/config", string(body))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch meta connection pool failed: %d body %s", resp.StatusCode, payload)
+	}
+
+	writes, bodies := fixture.recordedWrites()
+	if len(writes) != 1 || writes[0] != "PATCH /config" {
+		t.Fatalf("expected single PATCH /config write, got %v (bodies=%v)", writes, bodies)
+	}
+	var patch struct {
+		Upstream struct {
+			Meta struct {
+				ConnectionPool struct {
+					Enabled             *bool  `json:"enabled"`
+					IdleConnTimeout     string `json:"idle-conn-timeout"`
+					MaxIdleConnsPerHost *int   `json:"max-idle-conns-per-host"`
+				} `json:"connection-pool"`
+			} `json:"meta"`
+		} `json:"upstream"`
+	}
+	if err := json.Unmarshal([]byte(bodies[0]), &patch); err != nil {
+		t.Fatalf("decode upstream patch %q: %v", bodies[0], err)
+	}
+	cp := patch.Upstream.Meta.ConnectionPool
+	if cp.Enabled == nil || !*cp.Enabled || cp.IdleConnTimeout != "90s" || cp.MaxIdleConnsPerHost == nil || *cp.MaxIdleConnsPerHost != 0 {
+		t.Fatalf("unexpected upstream meta connection-pool patch = %+v (raw=%s)", cp, bodies[0])
+	}
+
+	fixture.mu.Lock()
+	fixture.yamlData = configFixtureYAML + "upstream:\n    meta:\n        connection-pool:\n            enabled: true\n            idle-conn-timeout: 90s\n            max-idle-conns-per-host: 0\n"
+	fixture.mu.Unlock()
+
+	resp, payload = getJSON(t, client, baseURL+"/omc/api/v1/management/config")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("config GET failed: %d body %s", resp.StatusCode, payload)
+	}
+	var configRes struct {
+		SafeYAML string `json:"safe_yaml"`
+	}
+	if err := json.Unmarshal(payload, &configRes); err != nil {
+		t.Fatalf("decode config GET: %v", err)
+	}
+	if !strings.Contains(configRes.SafeYAML, "enabled: true") || !strings.Contains(configRes.SafeYAML, "idle-conn-timeout: 90s") || !strings.Contains(configRes.SafeYAML, "max-idle-conns-per-host: 0") {
+		t.Fatalf("safe_yaml did not preserve upstream.meta.connection-pool:\n%s", configRes.SafeYAML)
+	}
+	if strings.Contains(configRes.SafeYAML, "top-secret-management-key") {
+		t.Fatalf("safe_yaml leaked management secret-key")
+	}
+
+	// Enabling upstream.meta.connection-pool.enabled from an absent upstream section writes PUT /config/upstream.
+	absentFixture := &configFixtureCPA{
+		yamlData: configFixtureYAML,
+	}
+	absentClient, absentBaseURL, _ := startDashboardTestServer(t, absentFixture.serve)
+	putBody, err := json.Marshal(map[string]any{
+		"revision": configyaml.ComputeRevision(configFixtureYAML),
+		"changes": []management.ConfigChange{
+			{
+				Path: []string{"upstream"},
+				Value: map[string]any{
+					"meta": map[string]any{
+						"connection-pool": map[string]any{
+							"enabled": true,
+						},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, payload = doJSON(t, absentClient, http.MethodPatch, absentBaseURL+"/omc/api/v1/management/config", string(putBody))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch new upstream map failed: %d body %s", resp.StatusCode, payload)
+	}
+	writes, bodies = absentFixture.recordedWrites()
+	if len(writes) != 1 || writes[0] != "PUT /config/upstream" {
+		t.Fatalf("expected single PUT /config/upstream write, got %v (bodies=%v)", writes, bodies)
+	}
+	var upstreamPatch struct {
+		Meta struct {
+			ConnectionPool struct {
+				Enabled *bool `json:"enabled"`
+			} `json:"connection-pool"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal([]byte(bodies[0]), &upstreamPatch); err != nil {
+		t.Fatalf("decode upstream PUT payload %q: %v", bodies[0], err)
+	}
+	if upstreamPatch.Meta.ConnectionPool.Enabled == nil || !*upstreamPatch.Meta.ConnectionPool.Enabled {
+		t.Fatalf("expected enabled=true in PUT /config/upstream payload, got %s", bodies[0])
 	}
 }

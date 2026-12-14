@@ -22,7 +22,9 @@ import {
   trimGoSpace,
   validateConfigScalarFields,
   validateConfigStringFields,
+  validateHttpHeaderValue,
   validateMin100msDuration,
+  validateTrimmedPositiveDuration,
   validateUnitInterval,
   validateWholeSecondDuration,
 } from '../../src/features/config/components/goDuration.ts';
@@ -34,6 +36,13 @@ import {
   validateServerIdInput,
 } from '../../src/features/config/components/ServerIdField.tsx';
 import { writePayloadCategory } from '../../src/features/config/components/payloadRules.ts';
+import { CONFIG_UNCHANGED_SENTINEL } from '../../src/features/config/components/SecretConfigField.tsx';
+import {
+  GOOGLE_ULTRA_PRESETS,
+  getGoogleUltraPreset,
+  matchGoogleUltraPreset,
+} from '../../src/features/config/components/googleUltraPresets.ts';
+import { clientIconId } from '../../src/shared/types/clientAgents.ts';
 import {
   ALL_CONFIG_FIELDS,
   ANTIGRAVITY_REFRESH_MODES,
@@ -798,6 +807,69 @@ test('Claude server-side fallback sits beside tool-search, defaults to false, an
 
   updateFieldWithBaseline(draft, server, fallbackField, false);
   assert.equal(draft.toString(), server.toString());
+});
+
+test('Claude upstream request compression sits beside server-side-fallback, has no min-bytes sibling, and writes only canonical upstream.claude', () => {
+  const compressionField = field('claudeUpstreamRequestCompression');
+  assert.equal(compressionField.sectionId, 'providers');
+  assert.equal(compressionField.type, 'switch');
+  assert.equal(compressionField.defaultValue, false);
+  assert.equal(compressionField.descKey, 'cfg.f_claude_upstream_request_compression_desc');
+  assert.deepEqual(compressionField.yamlPath, ['upstream', 'claude', 'upstream-request-compression']);
+  assert.equal(compressionField.legacyYamlPath, undefined);
+  assert.deepEqual(compressionField.keywords, ['claude', 'compression', 'gzip', 'request', 'anthropic']);
+
+  const claudeGroup = CONFIG_GROUPS.find((group) => group.id === 'grp_claude_behavior');
+  assert.ok(claudeGroup);
+  assert.equal(
+    claudeGroup.fieldIds.indexOf('claudeUpstreamRequestCompression'),
+    claudeGroup.fieldIds.indexOf('claudeServerSideFallback') + 1,
+  );
+  assert.equal(
+    ALL_CONFIG_FIELDS.some(
+      (item) => item.yamlPath.slice(0, 2).join('.') === 'upstream.claude' && item.yamlPath.at(-1)?.includes('min-bytes'),
+    ),
+    false,
+  );
+
+  // Absent setting under existing upstream.claude defaults to false and stays omitted unless enabled.
+  const server = parseDocument(CLAUDE_SESSION_YAML);
+  assert.equal(getFieldSemanticValue(server, compressionField), false);
+
+  const draft = parseDocument(CLAUDE_SESSION_YAML);
+  updateFieldWithBaseline(draft, server, compressionField, false);
+  assert.deepEqual(computeConfigChanges(server, draft), []);
+  assert.equal(draft.toString(), server.toString());
+
+  updateFieldWithBaseline(draft, server, compressionField, true);
+  assert.deepEqual(computeConfigChanges(server, draft), [
+    { path: ['upstream', 'claude', 'upstream-request-compression'], value: true },
+  ]);
+  assert.equal(draft.getIn(['upstream', 'claude', 'tool-search']), false);
+
+  const readback = parseDocument(draft.toString());
+  assert.equal(getFieldSemanticValue(readback, compressionField), true);
+
+  // Explicit false overrides an enabled server value; reverting restores server bytes.
+  const disabledDraft = readback.clone();
+  updateFieldWithBaseline(disabledDraft, readback, compressionField, false);
+  assert.deepEqual(computeConfigChanges(readback, disabledDraft), [
+    { path: ['upstream', 'claude', 'upstream-request-compression'], value: false },
+  ]);
+
+  updateFieldWithBaseline(draft, server, compressionField, false);
+  assert.equal(draft.toString(), server.toString());
+
+  // Absent upstream section materializes upstream.claude on enable and prunes empty ancestors on revert.
+  const bareServer = parseDocument(SERVER_YAML);
+  const bareDraft = bareServer.clone();
+  updateFieldWithBaseline(bareDraft, bareServer, compressionField, true);
+  assert.deepEqual(computeConfigChanges(bareServer, bareDraft), [
+    { path: ['upstream'], value: { claude: { 'upstream-request-compression': true } } },
+  ]);
+  updateFieldWithBaseline(bareDraft, bareServer, compressionField, false);
+  assert.equal(bareDraft.has('upstream'), false);
+  assert.equal(bareDraft.toString(), bareServer.toString());
 });
 
 test('Devin model-level cooling round-trips on the v8 path and restores omitted and explicit baselines', () => {
@@ -1835,6 +1907,7 @@ test('upstream.claude.cloak fields patch, clear, rebase, and preserve sibling se
   const cacheTTLField = field('claudeCloakCacheTTL');
   const prefixField = field('claudeCloakSystemPromptPrefix');
   const fileField = field('claudeCloakSystemPromptPrefixFile');
+  const reminderField = field('claudeCloakCallerSystemAsReminder');
 
   // Creating cloak defaults under an existing upstream.claude section sends only the new cloak map.
   const baseClaudeYaml = `${SERVER_YAML}upstream:
@@ -1847,6 +1920,7 @@ test('upstream.claude.cloak fields patch, clear, rebase, and preserve sibling se
   updateFieldWithBaseline(createdDraft, baseClaude, entrypointField, 'sdk-cli');
   updateFieldWithBaseline(createdDraft, baseClaude, cacheTTLField, '1h');
   updateFieldWithBaseline(createdDraft, baseClaude, prefixField, 'Follow workspace policy.\nStay concise.');
+  updateFieldWithBaseline(createdDraft, baseClaude, reminderField, true);
   assert.deepEqual(computeConfigChanges(baseClaude, createdDraft), [
     {
       path: ['upstream', 'claude', 'cloak'],
@@ -1854,6 +1928,7 @@ test('upstream.claude.cloak fields patch, clear, rebase, and preserve sibling se
         entrypoint: 'sdk-cli',
         'cache-ttl': '1h',
         'system-prompt-prefix': 'Follow workspace policy.\nStay concise.',
+        'caller-system-as-reminder': true,
       },
     },
   ]);
@@ -1871,6 +1946,7 @@ test('upstream.claude.cloak fields patch, clear, rebase, and preserve sibling se
   assert.equal(getFieldSemanticValue(rebased, cacheTTLField), '1h');
   assert.equal(getFieldSemanticValue(rebased, prefixField), 'Follow workspace policy.\nStay concise.');
   assert.equal(getFieldSemanticValue(rebased, fileField), '/etc/cliproxyapi/prefix.txt');
+  assert.equal(getFieldSemanticValue(rebased, reminderField), true);
 
   // Editing and clearing individual cloak settings emits targeted paths and preserves siblings/comments.
   const fullCloakYaml = `${SERVER_YAML}upstream:
@@ -1881,6 +1957,7 @@ test('upstream.claude.cloak fields patch, clear, rebase, and preserve sibling se
             cache-ttl: " 5M "
             system-prompt-prefix: "Existing prefix"
             system-prompt-prefix-file: /etc/cliproxyapi/prefix.txt
+            caller-system-as-reminder: true
             operator-extra: retained # unmodeled sibling
 `;
   const fullServer = parseDocument(fullCloakYaml);
@@ -1890,10 +1967,12 @@ test('upstream.claude.cloak fields patch, clear, rebase, and preserve sibling se
   updateFieldWithBaseline(editedDraft, fullServer, cacheTTLField, '');
   updateFieldWithBaseline(editedDraft, fullServer, prefixField, '');
   updateFieldWithBaseline(editedDraft, fullServer, fileField, '/opt/cpa/custom-prefix.txt');
+  updateFieldWithBaseline(editedDraft, fullServer, reminderField, false);
   assert.deepEqual(computeConfigChanges(fullServer, editedDraft), [
     { path: ['upstream', 'claude', 'cloak', 'cache-ttl'], remove: true },
     { path: ['upstream', 'claude', 'cloak', 'system-prompt-prefix'], remove: true },
     { path: ['upstream', 'claude', 'cloak', 'system-prompt-prefix-file'], value: '/opt/cpa/custom-prefix.txt' },
+    { path: ['upstream', 'claude', 'cloak', 'caller-system-as-reminder'], value: false },
   ]);
 
   const readback = parseDocument(editedDraft.toString());
@@ -1901,18 +1980,22 @@ test('upstream.claude.cloak fields patch, clear, rebase, and preserve sibling se
   assert.equal(getFieldSemanticValue(readback, cacheTTLField), '');
   assert.equal(getFieldSemanticValue(readback, prefixField), undefined);
   assert.equal(getFieldSemanticValue(readback, fileField), '/opt/cpa/custom-prefix.txt');
+  assert.equal(getFieldSemanticValue(readback, reminderField), false);
   assert.equal(readback.getIn(['upstream', 'claude', 'cloak', 'operator-extra']), 'retained');
   assert.equal(readback.getIn(['upstream', 'claude', 'disable-claude-cloak-mode']), false);
 
-  // Rebase preserves a concurrent cache-ttl change alongside another session's sibling update.
+  // Rebase preserves a concurrent cache-ttl and caller-system-as-reminder change alongside another session's sibling update.
   const ttlEdited = fullServer.clone();
   updateFieldWithBaseline(ttlEdited, fullServer, cacheTTLField, '1h');
+  updateFieldWithBaseline(ttlEdited, fullServer, reminderField, false);
   const concurrentEntrypoint = fullCloakYaml.replace('" SDK-CLI "', 'cli');
   const rebasedTTL = parseDocument(rebaseDraft(fullServer, ttlEdited, concurrentEntrypoint) ?? '');
   assert.equal(getFieldSemanticValue(rebasedTTL, entrypointField), 'cli');
   assert.equal(getFieldSemanticValue(rebasedTTL, cacheTTLField), '1h');
+  assert.equal(getFieldSemanticValue(rebasedTTL, reminderField), false);
   assert.deepEqual(computeConfigChanges(parseDocument(concurrentEntrypoint), rebasedTTL), [
     { path: ['upstream', 'claude', 'cloak', 'cache-ttl'], value: '1h' },
+    { path: ['upstream', 'claude', 'cloak', 'caller-system-as-reminder'], value: false },
   ]);
 });
 
@@ -2441,4 +2524,198 @@ test('KV store sync-mode, sync-interval (>=100ms), and ttl-refresh-threshold ([0
     validateConfigScalarFields(clearedThresholdDoc, { kvStoreTtlRefreshThreshold: '0.5' }),
     {},
   );
+});
+
+test('validateHttpHeaderValue rejects HTTP control characters for google-ultra client-version', () => {
+  for (const valid of [undefined, null, '', '1.2.3', '\t1.0\t', '  1.2.3  ', 'gl-node/20.0.0 gax/4.0.0']) {
+    assert.equal(validateHttpHeaderValue(valid), null, `expected valid: ${JSON.stringify(valid)}`);
+  }
+  for (const invalid of ['1.0\r\nX-Test: 1', '1.0\n2', '1\t0', '1.0\t2', '1.0\x00', '1.0\x1f', '1.0\x7f']) {
+    assert.deepEqual(validateHttpHeaderValue(invalid), { kind: 'http_control_chars' });
+  }
+  const invalidDoc = parseDocument(
+    'oauth:\n  providers:\n    google-ultra:\n      client-version: "1.0\\r\\nInjected: bad"\n',
+  );
+  assert.deepEqual(validateConfigScalarFields(invalidDoc), {
+    googleUltraClientVersion: { kind: 'http_control_chars' },
+  });
+  const validDoc = parseDocument(
+    'oauth:\n  providers:\n    google-ultra:\n      client-id: client-1\n      client-secret: __OMCPA_UNCHANGED__\n      client-version: "1.2.3"\n',
+  );
+  assert.deepEqual(validateConfigScalarFields(validDoc), {});
+});
+
+test('Google AI Ultra group sits right above Codex behavior and built-in presets match draft and redacted states', () => {
+  const providerGroups = CONFIG_GROUPS.filter((g) => g.sectionId === 'providers').map((g) => g.id);
+  const ultraIdx = providerGroups.indexOf('grp_google_ultra');
+  const codexIdx = providerGroups.indexOf('grp_codex_behavior');
+  assert.ok(ultraIdx > 0, 'expected grp_google_ultra after shared model catalogs');
+  assert.equal(ultraIdx, codexIdx - 1, 'expected grp_google_ultra immediately above grp_codex_behavior');
+
+  assert.deepEqual(
+    GOOGLE_ULTRA_PRESETS.map((p) => p.id),
+    ['opencode', 'openclaw', 'hermes', 'oh-my-pi', 'pi'],
+  );
+  assert.equal(getGoogleUltraPreset('oh-my-pi')?.label, 'Oh-My-Pi');
+  for (const preset of GOOGLE_ULTRA_PRESETS) {
+    if (preset.id !== 'oh-my-pi') {
+      assert.ok(clientIconId(preset.id), `expected icon mapping for preset ${preset.id}`);
+    }
+    assert.match(preset.clientId, /^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/, preset.id);
+    assert.equal(validateHttpHeaderValue(preset.clientVersion), null, preset.id);
+    assert.match(preset.clientSecret, /^GOCSPX-[A-Za-z0-9_-]{28}$/, preset.id);
+    assert.equal(
+      matchGoogleUltraPreset({
+        clientId: preset.clientId,
+        clientVersion: preset.clientVersion,
+        clientSecret: preset.clientSecret,
+      })?.id,
+      preset.id,
+    );
+    assert.equal(
+      matchGoogleUltraPreset({
+        clientId: preset.clientId,
+        clientVersion: preset.clientVersion,
+        clientSecret: CONFIG_UNCHANGED_SENTINEL,
+      })?.id,
+      preset.id,
+    );
+  }
+
+  const openCode = getGoogleUltraPreset('opencode')!;
+  assert.equal(matchGoogleUltraPreset({ clientId: '', clientVersion: '', clientSecret: '' }), undefined);
+  assert.equal(
+    matchGoogleUltraPreset({
+      clientId: openCode.clientId,
+      clientVersion: openCode.clientVersion,
+      clientSecret: '',
+    }),
+    undefined,
+  );
+  assert.equal(
+    matchGoogleUltraPreset({
+      clientId: openCode.clientId,
+      clientVersion: 'opencode/9.9.9',
+      clientSecret: CONFIG_UNCHANGED_SENTINEL,
+    }),
+    undefined,
+  );
+  assert.equal(
+    matchGoogleUltraPreset({
+      clientId: openCode.clientId,
+      clientVersion: openCode.clientVersion,
+      clientSecret: 'custom-secret',
+    }),
+    undefined,
+  );
+});
+
+test('validateTrimmedPositiveDuration matches MetaConfig.Validate and preserves strict Antigravity rules', () => {
+  for (const valid of [
+    undefined,
+    null,
+    '',
+    '   ',
+    '\t\n\u0085',
+    '60s',
+    ' 60s ',
+    '\u008590s\u0085',
+    '500ms',
+    '1.5s',
+    '1ns',
+    '+1h30m',
+    '999s',
+    '15m',
+  ]) {
+    assert.equal(validateTrimmedPositiveDuration(valid), null, `expected valid: ${JSON.stringify(valid)}`);
+  }
+
+  for (const invalid of [
+    '0',
+    '0s',
+    '-5s',
+    '-1ns',
+    '5',
+    '5d',
+    '1h 30m',
+    'bad',
+    '\ufeff60s',
+    '2562048h',
+    60,
+    true,
+    ['60s'],
+  ]) {
+    assert.deepEqual(
+      validateTrimmedPositiveDuration(invalid),
+      { kind: 'positive_duration' },
+      `expected positive_duration issue for: ${JSON.stringify(invalid)}`,
+    );
+  }
+
+  // Whitespace around a positive duration is valid for Meta (strings.TrimSpace in CPA),
+  // whereas antigravityRefreshLead keeps strict non-trimmed positive_duration validation.
+  const mixedDoc = parseDocument(
+    'oauth:\n  providers:\n    antigravity:\n      refresh-lead: " 5m "\nupstream:\n  meta:\n    connection-pool:\n      idle-conn-timeout: " 60s "\n',
+  );
+  assert.deepEqual(validateConfigStringFields(mixedDoc), {
+    antigravityRefreshLead: { kind: 'positive_duration' },
+  });
+
+  const invalidMetaDoc = parseDocument(
+    'upstream:\n  meta:\n    connection-pool:\n      idle-conn-timeout: "0s"\n',
+  );
+  assert.deepEqual(validateConfigScalarFields(invalidMetaDoc), {
+    metaPoolIdleConnTimeout: { kind: 'positive_duration' },
+  });
+});
+
+test('Meta upstream connection pool computes sparse patches and rebases cleanly around siblings', () => {
+  const baseYaml = [
+    'upstream:',
+    '  claude:',
+    '    cloak:',
+    '      entrypoint: cli',
+    '  meta:',
+    '    connection-pool:',
+    '      enabled: false',
+    '      idle-conn-timeout: 60s',
+    '      max-idle-conns-per-host: 2',
+    '',
+  ].join('\n');
+
+  const draftDoc = parseDocument(baseYaml);
+  const baseDoc = parseDocument(baseYaml);
+  const enabled = ALL_CONFIG_FIELDS.find((f) => f.id === 'metaPoolEnabled')!;
+  const idleTimeout = ALL_CONFIG_FIELDS.find((f) => f.id === 'metaPoolIdleConnTimeout')!;
+  const maxIdle = ALL_CONFIG_FIELDS.find((f) => f.id === 'metaPoolMaxIdleConnsPerHost')!;
+
+  updateFieldWithBaseline(draftDoc, baseDoc, enabled, true);
+  updateFieldWithBaseline(draftDoc, baseDoc, idleTimeout, '');
+  updateFieldWithBaseline(draftDoc, baseDoc, maxIdle, 0);
+
+  const changes = computeConfigChanges(baseDoc, draftDoc);
+  assert.deepEqual(changes, [
+    { path: ['upstream', 'meta', 'connection-pool', 'enabled'], value: true },
+    { path: ['upstream', 'meta', 'connection-pool', 'idle-conn-timeout'], remove: true },
+    { path: ['upstream', 'meta', 'connection-pool', 'max-idle-conns-per-host'], value: 0 },
+  ]);
+
+  // Sibling edits landing upstream before rebase must survive alongside untouched fields.
+  const remoteYaml = [
+    'upstream:',
+    '  claude:',
+    '    cloak:',
+    '      entrypoint: desktop',
+    '  meta:',
+    '    connection-pool:',
+    '      enabled: false',
+    '      idle-conn-timeout: 60s',
+    '      max-idle-conns-per-host: 8',
+    '',
+  ].join('\n');
+  const rebased = parseDocument(rebaseDraft(baseDoc, draftDoc, remoteYaml) ?? '');
+  assert.equal(rebased.getIn(['upstream', 'claude', 'cloak', 'entrypoint']), 'desktop');
+  assert.equal(rebased.getIn(enabled.yamlPath), true);
+  assert.equal(rebased.hasIn(idleTimeout.yamlPath), false);
+  assert.equal(rebased.getIn(maxIdle.yamlPath), 0);
 });

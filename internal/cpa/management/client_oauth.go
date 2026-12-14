@@ -294,11 +294,20 @@ var OAUTH_MODEL_ALIAS_PATH = []string{"oauth", "model-alias"}
 // it: the stored lists pass through the same cleanup CPA runs when it loads
 // them (see sanitizeOAuthModelAliases).
 func (c *Client) OAuthModelAliases(ctx context.Context) (map[string][]OAuthModelAlias, error) {
+	aliases, _, err := c.oauthModelAliasesWithMeta(ctx)
+	return aliases, err
+}
+
+func (c *Client) oauthModelAliasesWithMeta(ctx context.Context) (map[string][]OAuthModelAlias, ResponseMeta, error) {
+	readSeq := c.runtimeConfigReadSeq()
 	var stored map[string][]OAuthModelAlias
-	if _, err := c.configValueAt(ctx, OAUTH_MODEL_ALIAS_PATH, &stored); err != nil {
-		return nil, err
+	_, meta, err := c.configValueAtWithMeta(ctx, OAUTH_MODEL_ALIAS_PATH, &stored)
+	if err != nil {
+		return nil, meta, err
 	}
-	return sanitizeOAuthModelAliases(stored), nil
+	aliases := sanitizeOAuthModelAliases(stored)
+	c.observeConfigETagIfSeq(meta.Header.Get("ETag"), readSeq)
+	return aliases, meta, nil
 }
 
 // ResolveOAuthModelAlias returns the upstream model a credential's call point reaches. Rules are
@@ -414,25 +423,52 @@ func (c *Client) credentialCatalogMeta(ctx context.Context, name string) ([]OAut
 	return sanitizeOAuthModelAliasList(rawAliases), strings.Trim(strings.TrimSpace(document.Prefix), "/"), nil
 }
 
+func canonicalOAuthConfigProviderKey(raw string) string {
+	provider := strings.ToLower(strings.TrimSpace(raw))
+	provider = strings.ReplaceAll(provider, "_", "-")
+	switch provider {
+	case "anti-gravity":
+		return "antigravity"
+	case "grok", "x-ai", "x.ai":
+		return "xai"
+	case "google-ai-ultra":
+		return "google-ultra"
+	default:
+		return provider
+	}
+}
+
+func equivalentStoredProviderKeys[V any](stored map[string]V, canonical string) []string {
+	var stale []string
+	for storedProvider := range stored {
+		if storedProvider != canonical && canonicalOAuthConfigProviderKey(storedProvider) == canonical {
+			stale = append(stale, storedProvider)
+		}
+	}
+	sort.Strings(stale)
+	return stale
+}
+
 // PatchOAuthModelAliases replaces one provider's alias list, and removes the
-// provider when the list is empty. A stored spelling of the same provider in
-// another case is removed with it, because CPA would read both as one provider
-// and keep either.
+// provider when the list is empty. Any stored case variant or canonical alias
+// of the same provider (for example `google-ai-ultra` alongside `google-ultra`)
+// is removed with it so readback does not see stale alternate spellings.
 func (c *Client) PatchOAuthModelAliases(ctx context.Context, provider string, aliases []OAuthModelAlias) error {
-	provider = strings.ToLower(strings.TrimSpace(provider))
+	provider = canonicalOAuthConfigProviderKey(provider)
 	var stored map[string]any
 	if _, err := c.configValueAt(ctx, OAUTH_MODEL_ALIAS_PATH, &stored); err != nil {
 		return err
 	}
 	path := append(append([]string{}, OAUTH_MODEL_ALIAS_PATH...), provider)
 	var changes []ConfigChange
-	for storedProvider := range stored {
-		if storedProvider != provider && strings.ToLower(strings.TrimSpace(storedProvider)) == provider {
-			changes = append(changes, ConfigChange{Path: append(append([]string{}, OAUTH_MODEL_ALIAS_PATH...), storedProvider), Remove: true})
-		}
+	_, isStored := stored[provider]
+	for _, storedProvider := range equivalentStoredProviderKeys(stored, provider) {
+		changes = append(changes, ConfigChange{Path: append(append([]string{}, OAUTH_MODEL_ALIAS_PATH...), storedProvider), Remove: true})
 	}
 	if len(aliases) == 0 {
-		changes = append(changes, ConfigChange{Path: path, Remove: true})
+		if isStored || len(changes) == 0 {
+			changes = append(changes, ConfigChange{Path: path, Remove: true})
+		}
 	} else {
 		changes = append(changes, ConfigChange{Path: path, Value: aliases})
 	}
@@ -498,7 +534,7 @@ func sanitizeOAuthExcludedModels(stored map[string][]string) map[string][]string
 // in another case is removed with it, because CPA would read both as one
 // provider and keep either.
 func (c *Client) PatchOAuthExcludedModels(ctx context.Context, provider string, rules []string) error {
-	provider = strings.ToLower(strings.TrimSpace(provider))
+	provider = canonicalOAuthConfigProviderKey(provider)
 	var stored map[string]any
 	if _, err := c.configValueAt(ctx, OAUTH_EXCLUDED_MODELS_PATH, &stored); err != nil {
 		return err
@@ -506,10 +542,8 @@ func (c *Client) PatchOAuthExcludedModels(ctx context.Context, provider string, 
 	path := append(append([]string{}, OAUTH_EXCLUDED_MODELS_PATH...), provider)
 	var changes []ConfigChange
 	_, isStored := stored[provider]
-	for storedProvider := range stored {
-		if storedProvider != provider && strings.ToLower(strings.TrimSpace(storedProvider)) == provider {
-			changes = append(changes, ConfigChange{Path: append(append([]string{}, OAUTH_EXCLUDED_MODELS_PATH...), storedProvider), Remove: true})
-		}
+	for _, storedProvider := range equivalentStoredProviderKeys(stored, provider) {
+		changes = append(changes, ConfigChange{Path: append(append([]string{}, OAUTH_EXCLUDED_MODELS_PATH...), storedProvider), Remove: true})
 	}
 	if len(rules) > 0 {
 		changes = append(changes, ConfigChange{Path: path, Value: rules})

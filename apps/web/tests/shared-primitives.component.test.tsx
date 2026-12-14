@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryRouter, RouterProvider, useRouteError } from 'react-router-dom';
 import { DeferredMount } from '../src/shared/components/common/DeferredMount';
@@ -15,6 +15,7 @@ import { progressTasks } from '../src/shared/utils/progressTasks';
 import { AppDrawer } from '../src/shared/components/common/AppDrawer';
 import { ConfirmAction } from '../src/shared/components/common/ConfirmAction';
 import { EmptyState } from '../src/shared/components/common/EmptyState';
+import { Fold } from '../src/shared/components/common/Fold';
 import { Meter } from '../src/shared/components/common/Meter';
 import { NumberInput } from '../src/shared/components/common/NumberInput';
 import { Pager } from '../src/shared/components/common/Pager';
@@ -26,7 +27,9 @@ import { Button } from '../src/shared/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '../src/shared/components/ui/tabs';
 import { ToggleGroup, ToggleGroupItem } from '../src/shared/components/ui/toggle-group';
 import { HeaderAction } from '../src/shared/components/common/HeaderAction';
+import { InfoHint } from '../src/shared/components/common/InfoHint';
 import { PageHeader } from '../src/shared/components/common/PageHeader';
+import { SettingRow } from '../src/shared/components/common/SettingRow';
 import { SummaryStrip } from '../src/shared/components/common/SummaryStrip';
 import { MaskedText } from '../src/shared/components/common/MaskedText';
 import { MarkArtwork } from '../src/shared/components/common/MarkArtwork';
@@ -703,7 +706,7 @@ describe('Tooltip', () => {
 });
 
 describe('Field', () => {
-  it('propagates invalid and disabled states across Base UI composable primitives and preserves declarative bindings', () => {
+  it('propagates invalid and disabled states across Base UI composable primitives and preserves declarative bindings', async () => {
     const onAliasClick = vi.fn();
     const { rerender } = render(
       <FieldSet disabled={false}>
@@ -721,6 +724,7 @@ describe('Field', () => {
             label="API alias"
             htmlFor="decl-alias-input"
             hint="Optional display name"
+            extra={<span data-testid="decl-extra">Live status</span>}
           >
             <Input id="decl-alias-input" defaultValue="prod" onClick={onAliasClick} />
           </Field>
@@ -761,7 +765,15 @@ describe('Field', () => {
     expect(declLabel.control).toBe(declInput);
     fireEvent.click(declLabel);
     expect(onAliasClick).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('Optional display name')).toBeTruthy();
+    // Static hint lives inside the on-demand InfoHint beside the label, not inline prose.
+    expect(screen.queryByText('Optional display name')).toBeNull();
+    expect(screen.getByTestId('decl-extra').textContent).toBe('Live status');
+    const hintButton = within(declField).getByRole('button', { name: /API alias/ });
+    fireEvent.pointerDown(hintButton, { pointerType: 'touch' });
+    fireEvent.click(hintButton);
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Optional display name');
+    fireEvent.pointerDown(hintButton, { pointerType: 'touch' });
+    fireEvent.click(hintButton);
 
     const disabledDeclField = screen.getByTestId('disabled-decl-field');
     expect(disabledDeclField.getAttribute('data-disabled')).toBe('');
@@ -793,7 +805,17 @@ describe('Field', () => {
     expect((screen.getByLabelText('Endpoint URL') as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByTestId('decl-field').getAttribute('data-invalid')).toBe('');
     expect(screen.getByRole('alert').textContent).toBe('Alias already exists');
-    expect(screen.queryByText('Optional display name')).toBeNull();
+    expect(within(screen.getByTestId('decl-field')).getByRole('button', { name: /API alias/ })).toBeTruthy();
+  });
+
+  it('attaches InfoHint to SectionHeading when hint is provided', async () => {
+    const { SectionHeading } = await import('../src/shared/components/common/SectionHeading');
+    render(<SectionHeading title="Error rules" hint="Checked in order; first match applies." />);
+    expect(screen.queryByText('Checked in order; first match applies.')).toBeNull();
+    const hintButton = screen.getByRole('button', { name: /Error rules/ });
+    fireEvent.pointerDown(hintButton, { pointerType: 'touch' });
+    fireEvent.click(hintButton);
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Checked in order; first match applies.');
   });
 });
 
@@ -1695,5 +1717,90 @@ describe('PageHeader', () => {
     const subtitle = container.querySelector('.terminal-subtitle');
     expect(subtitle?.tagName.toLowerCase()).toBe('div');
     expect(subtitle?.querySelector('[class*="summary-strip"]')).not.toBeNull();
+  });
+});
+
+describe('Fold', () => {
+  it('mounts folded on first open and flips data-open after animation frames so the transition always plays', () => {
+    const frames: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+
+    try {
+      const { rerender } = render(<Fold isOpen={false} id="fold-probe"><span>Guide body</span></Fold>);
+      expect(document.getElementById('fold-probe')).toBeNull();
+
+      // Opening for the first time mounts the fold in its closed (0fr) state before flipping data-open.
+      rerender(<Fold isOpen id="fold-probe"><span>Guide body</span></Fold>);
+      const node = document.getElementById('fold-probe');
+      expect(node).not.toBeNull();
+      expect(node?.hasAttribute('data-open')).toBe(false);
+      expect(frames.length).toBe(1);
+
+      act(() => { frames.shift()?.(16); });
+      expect(node?.hasAttribute('data-open')).toBe(false);
+      expect(frames.length).toBe(1);
+
+      act(() => { frames.shift()?.(32); });
+      expect(node?.hasAttribute('data-open')).toBe(true);
+
+      // Closing removes data-open immediately so the fold animates shut; reopening again waits for frames.
+      rerender(<Fold isOpen={false} id="fold-probe"><span>Guide body</span></Fold>);
+      expect(node?.hasAttribute('data-open')).toBe(false);
+
+      rerender(<Fold isOpen id="fold-probe"><span>Guide body</span></Fold>);
+      expect(node?.hasAttribute('data-open')).toBe(false);
+      act(() => { frames.shift()?.(48); });
+      act(() => { frames.shift()?.(64); });
+      expect(node?.hasAttribute('data-open')).toBe(true);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('shows immediately with data-open when mounted already open', () => {
+    render(<Fold isOpen id="fold-initial-open"><span>Open content</span></Fold>);
+    expect(document.getElementById('fold-initial-open')?.hasAttribute('data-open')).toBe(true);
+  });
+});
+
+describe('InfoHint and SettingRow', () => {
+  beforeEach(() => {
+    window.localStorage.setItem('omc-lang', 'en');
+    resetHintWarmup();
+  });
+
+  it('places specific setting explanations on a tap-readable icon button without rendering an inline subtitle', async () => {
+    const { container } = renderWithOmc(
+      <SettingRow
+        label="Time zone"
+        hint="Applies to timestamps and calendar-day totals"
+        control={<button type="button">UTC</button>}
+      />,
+    );
+
+    expect(container.querySelector('.settings-toggle-desc')).toBeNull();
+    const trigger = screen.getByRole('button', { name: 'More info: Time zone' });
+
+    // Touch tap opens and closes the tooltip via Tooltip's `isTapReadable` contract.
+    fireEvent.pointerDown(trigger, { pointerType: 'touch' });
+    fireEvent.click(trigger);
+    expect(await screen.findByText('Applies to timestamps and calendar-day totals')).toBeTruthy();
+
+    fireEvent.pointerDown(trigger, { pointerType: 'touch' });
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.queryByText('Applies to timestamps and calendar-day totals')).toBeNull());
+  });
+
+  it('renders nothing when InfoHint has empty content and accepts an explicit accessible label', () => {
+    const { container, rerender } = renderWithOmc(<InfoHint content="" target="Time zone" />);
+    expect(container.querySelector('button')).toBeNull();
+
+    rerender(<InfoHint content="Shared across views" label="About pricing sync" />);
+    expect(screen.getByRole('button', { name: 'About pricing sync' })).toBeTruthy();
   });
 });

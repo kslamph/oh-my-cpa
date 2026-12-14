@@ -90,6 +90,7 @@ import {
 import { SearchInput } from '../../../shared/components/common/SearchInput';
 import { FilterItem, FilterTransition } from '../../../shared/motion/filter';
 import { SectionHeading } from '../../../shared/components/common/SectionHeading';
+import { InfoHint } from '../../../shared/components/common/InfoHint';
 import { AppDrawer } from '../../../shared/components/common/AppDrawer';
 import { Tag } from '../../../shared/components/common/Tag';
 import { FactList } from '../../../shared/components/common/FactList';
@@ -136,6 +137,7 @@ interface FormValues {
   expired?: string;
   disable_cooling?: boolean;
   websockets?: boolean;
+  http_to_websockets?: boolean;
   using_api?: boolean;
   excluded_models?: string;
   openapi_mode?: VertexOpenAPIMode;
@@ -191,9 +193,39 @@ function formValues(
     expired: safeFields?.expired ?? '',
     disable_cooling: safeFields?.disable_cooling ?? false,
     websockets: safeFields?.websockets ?? false,
+    http_to_websockets: safeFields?.http_to_websockets ?? false,
     using_api: safeFields?.using_api ?? false,
     excluded_models: excludedModelsText(safeFields?.excluded_models),
     ...vertexFormValues(readVertexOpenAPIDraft(safeFields)),
+  };
+}
+
+function safeFieldsOnlyValues(values: FormValues): Pick<
+  FormValues,
+  | 'prefix'
+  | 'proxy_url'
+  | 'expired'
+  | 'disable_cooling'
+  | 'websockets'
+  | 'http_to_websockets'
+  | 'using_api'
+  | 'excluded_models'
+  | 'openapi_mode'
+  | 'openapi_location'
+  | 'openapi_models'
+> {
+  return {
+    prefix: values.prefix,
+    proxy_url: values.proxy_url,
+    expired: values.expired,
+    disable_cooling: values.disable_cooling,
+    websockets: values.websockets,
+    http_to_websockets: values.http_to_websockets,
+    using_api: values.using_api,
+    excluded_models: values.excluded_models,
+    openapi_mode: values.openapi_mode,
+    openapi_location: values.openapi_location,
+    openapi_models: values.openapi_models,
   };
 }
 
@@ -215,6 +247,7 @@ function sameFormValues(left: FormValues, right: FormValues): boolean {
     && (left.expired ?? '') === (right.expired ?? '')
     && Boolean(left.disable_cooling) === Boolean(right.disable_cooling)
     && Boolean(left.websockets) === Boolean(right.websockets)
+    && Boolean(left.http_to_websockets) === Boolean(right.http_to_websockets)
     && Boolean(left.using_api) === Boolean(right.using_api)
     && (left.excluded_models ?? '') === (right.excluded_models ?? '')
     && Object.keys(buildVertexOpenAPIPatch(vertexDraft(left), vertexDraft(right))).length === 0;
@@ -241,6 +274,7 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
   const [draft, setDraft] = useState<FormValues>({});
   const [baseline, setBaseline] = useState<FormValues>({});
   const isVertex = file ? isVertexServiceAccount(file) : false;
+  const isCodex = file ? (file.provider?.trim() || file.type?.trim() || '').toLowerCase() === 'codex' : false;
   // The policy lives beside the form rather than in it: its rules are a nested, reorderable
   // list, which the flat field comparison the form's dirty check relies on cannot express.
   const [policy, setPolicy] = useState<CredentialPolicyDraft>(EMPTY_CREDENTIAL_POLICY_DRAFT);
@@ -275,6 +309,8 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
   const sessionCounterRef = useRef(0);
   const currentSessionRef = useRef<number>(0);
   const isPendingRef = useRef<boolean>(false);
+  const hasHydratedSafeFieldsRef = useRef<boolean>(false);
+  const baselineRef = useRef<FormValues>({});
 
   useEffect(() => {
     return () => {
@@ -296,8 +332,10 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
       sessionCounterRef.current += 1;
       const sid = sessionCounterRef.current;
       currentSessionRef.current = sid;
+      hasHydratedSafeFieldsRef.current = false;
 
       const initial = formValues(file);
+      baselineRef.current = initial;
       setBaseline(initial);
       setDraft(initial);
       resetPolicy(EMPTY_CREDENTIAL_POLICY_DRAFT);
@@ -307,6 +345,8 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
       setAutoPauseRemembered(EMPTY_AUTO_PAUSE_RULES);
     } else {
       currentSessionRef.current = 0;
+      hasHydratedSafeFieldsRef.current = false;
+      baselineRef.current = {};
       setDraft({});
       setBaseline({});
       resetPolicy(EMPTY_CREDENTIAL_POLICY_DRAFT);
@@ -366,7 +406,11 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
       if (displayName !== undefined) {
         savedName = await api.setManagementAuthFileDisplayName(fileName, displayName, nameVersion);
         // Keep the successful half of a combined save as the next baseline if CPA rejects its half.
-        setBaseline((previous) => ({ ...previous, display_name: savedName?.display_name ?? '' }));
+        setBaseline((previous) => {
+          const updated = { ...previous, display_name: savedName?.display_name ?? '' };
+          baselineRef.current = updated;
+          return updated;
+        });
         await queryClient.invalidateQueries({ queryKey: ['management-auth-files'] });
       }
       if (Object.keys(patch).length === 0) return { file: file ? { ...file, display_name: savedName?.display_name, display_name_version: savedName?.display_name_version } : undefined, fields: undefined };
@@ -382,6 +426,7 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
       if (variables.sessionId === currentSessionRef.current) {
         if (response.file) {
           const next = formValues(response.file, response.fields);
+          baselineRef.current = next;
           setBaseline(next);
           setDraft(next);
         }
@@ -457,8 +502,43 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
   const savedWeight = savedNumber(safeFieldsQuery.data?.weight) ?? savedNumber(file?.weight);
 
   useEffect(() => {
-    if (!file || !open || !safeFieldsQuery.data || isCredentialDirty) return;
+    if (!file || !open || !safeFieldsQuery.data || safeFieldsQuery.data.name !== file.name) return;
     const next = formValues(file, safeFieldsQuery.data);
+    if (!hasHydratedSafeFieldsRef.current) {
+      hasHydratedSafeFieldsRef.current = true;
+      const prevBaseline = baselineRef.current;
+      if (!isCredentialDirty) {
+        baselineRef.current = next;
+        setBaseline(next);
+        setDraft(next);
+        resetPolicy(readCredentialPolicyDraft(safeFieldsQuery.data));
+        return;
+      }
+      // Safe-fields-only controls stay disabled until this response arrives, so
+      // initialize them (and untouched eager fields) once without overwriting
+      // edits the operator made to Note/Name/Priority/Weight while pending.
+      const safeOnly = safeFieldsOnlyValues(next);
+      setDraft((prev) => ({
+        ...prev,
+        ...safeOnly,
+        ...(prev.priority === prevBaseline.priority ? { priority: next.priority } : {}),
+        ...(prev.weight === prevBaseline.weight ? { weight: next.weight } : {}),
+        ...((prev.note ?? '') === (prevBaseline.note ?? '') ? { note: next.note } : {}),
+      }));
+      const nextBaseline: FormValues = {
+        ...prevBaseline,
+        ...safeOnly,
+        priority: next.priority,
+        weight: next.weight,
+        note: next.note,
+      };
+      baselineRef.current = nextBaseline;
+      setBaseline(nextBaseline);
+      resetPolicy(readCredentialPolicyDraft(safeFieldsQuery.data));
+      return;
+    }
+    if (isCredentialDirty) return;
+    baselineRef.current = next;
     setBaseline(next);
     setDraft(next);
     resetPolicy(readCredentialPolicyDraft(safeFieldsQuery.data));
@@ -561,6 +641,9 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
     }
     if (Boolean(values.websockets) !== Boolean(baseline.websockets)) {
       patch.websockets = Boolean(values.websockets);
+    }
+    if (isCodex && Boolean(values.http_to_websockets) !== Boolean(baseline.http_to_websockets)) {
+      patch.http_to_websockets = Boolean(values.http_to_websockets);
     }
     if (Boolean(values.using_api) !== Boolean(baseline.using_api)) {
       patch.using_api = Boolean(values.using_api);
@@ -909,6 +992,7 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                     <SectionHeading
                       className={styles['section-header']}
                       title={t('af.fields_title')}
+                      hint={isVertex ? t('af.vertex_stream_fc_hint') : undefined}
                     />
                     <div className={styles['section-body']}>
                       {safeFieldsFailed && (
@@ -938,8 +1022,8 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                           <Field
                             label={t('af.field_priority')}
                             htmlFor="af-field-priority"
+                            hint={t('af.field_priority_hint')}
                             error={priorityInvalid ? t('af.val_priority_safe_int') : undefined}
-                            extra={t('af.field_priority_hint')}
                           >
                             <NumberInput
                               id="af-field-priority"
@@ -955,8 +1039,8 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                           <Field
                             label={t('af.field_weight')}
                             htmlFor="af-field-weight"
+                            hint={t('af.field_weight_hint')}
                             error={weightInvalid ? t('af.val_weight_range') : undefined}
-                            extra={t('af.field_weight_hint')}
                           >
                             <NumberInput
                               id="af-field-weight"
@@ -979,7 +1063,11 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                               onChange={(e) => updateDraft({ prefix: e.target.value })}
                             />
                           </Field>
-                          <Field label={t('af.field_proxy_url')} htmlFor="af-field-proxy-url" extra={t('af.field_proxy_auth_hint')}>
+                          <Field
+                            label={t('af.field_proxy_url')}
+                            htmlFor="af-field-proxy-url"
+                            hint={t('af.field_proxy_auth_hint')}
+                          >
                             <SecretInput
                               id="af-field-proxy-url"
                               allowClear
@@ -993,7 +1081,7 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                           <Field
                             label={t('af.field_expired')}
                             htmlFor="af-field-expired"
-                            extra={t('af.field_expired_hint')}
+                            hint={t('af.field_expired_hint')}
                           >
                             <Input
                               id="af-field-expired"
@@ -1022,6 +1110,7 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                           <div className={styles['switch-item']}>
                             <div className={styles['switch-info']}>
                               <span className={styles['switch-title']}>{t('af.field_websockets')}</span>
+                              <InfoHint content={t('policy.websockets_desc')} target={t('af.field_websockets')} />
                             </div>
                             <Switch
                               checked={Boolean(draft.websockets)}
@@ -1030,6 +1119,20 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                               onChange={(checked) => updateDraft({ websockets: checked })}
                             />
                           </div>
+                          {isCodex && (
+                            <div className={styles['switch-item']}>
+                              <div className={styles['switch-info']}>
+                                <span className={styles['switch-title']}>{t('af.field_http_to_websockets')}</span>
+                                <InfoHint content={t('policy.http_to_websockets_desc')} target={t('af.field_http_to_websockets')} />
+                              </div>
+                              <Switch
+                                checked={Boolean(draft.http_to_websockets)}
+                                disabled={!safeFieldsReady || saveMutation.isPending || file.runtime_only || !canEdit}
+                                aria-label={t('af.field_http_to_websockets')}
+                                onChange={(checked) => updateDraft({ http_to_websockets: checked })}
+                              />
+                            </div>
+                          )}
                           <div className={styles['switch-item']}>
                             <div className={styles['switch-info']}>
                               <span className={styles['switch-title']}>{t('af.field_using_api')}</span>
@@ -1046,9 +1149,12 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                         <div className={styles['policy']}>
                           <h4 className={styles['policy-title']}>{t('af.policy_section')}</h4>
                           <div>
-                            <label className={styles['policy-label']} htmlFor="credential-policy-retry">
-                              {t('policy.retry')}
-                            </label>
+                            <div className={styles['policy-label-row']}>
+                              <label className={`${styles['policy-label']} glyph-label`} htmlFor="credential-policy-retry">
+                                {t('policy.retry')}
+                              </label>
+                              <InfoHint content={t('policy.retry_desc')} target={t('policy.retry')} />
+                            </div>
                             <NumberInput
                               id="credential-policy-retry"
                               className={styles['policy-number']}
@@ -1060,11 +1166,12 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                               placeholder={t('policy.retry_placeholder')}
                               onChange={(requestRetry) => handlePolicyChange({ ...policy, requestRetry })}
                             />
-                            <div className={styles['policy-desc']}>{t('af.policy_retry_desc')}</div>
                           </div>
                           <div>
-                            <div className={styles['policy-label']}>{t('policy.rules')}</div>
-                            <div className={styles['policy-desc']}>{t('af.policy_rules_desc')}</div>
+                            <div className={styles['policy-label-row']}>
+                              <span className={`${styles['policy-label']} glyph-label`}>{t('policy.rules')}</span>
+                              <InfoHint content={t('af.policy_rules_desc')} target={t('policy.rules')} />
+                            </div>
                             {safeFieldsReady && (
                               <ErrorRulesEditor
                                 rules={policy.errorRules}
@@ -1074,8 +1181,10 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                             )}
                           </div>
                           <div>
-                            <div className={styles['policy-label']}>{t('af.policy_aliases')}</div>
-                            <div className={styles['policy-desc']}>{t('af.policy_aliases_desc')}</div>
+                            <div className={styles['policy-label-row']}>
+                              <span className={`${styles['policy-label']} glyph-label`}>{t('af.policy_aliases')}</span>
+                              <InfoHint content={t('af.policy_aliases_desc')} target={t('af.policy_aliases')} />
+                            </div>
                             {safeFieldsReady && (
                               <CredentialModelAliasesEditor
                                 isVertex={isVertex}
@@ -1144,11 +1253,14 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
 
                         {isVertex && (
                           <div className={styles['policy']} data-testid="vertex-openapi-section">
-                            <h4 className={styles['policy-title']}>{t('af.vertex_openapi_section')}</h4>
-                            <div className={styles['policy-desc']}>{t('af.vertex_openapi_section_desc')}</div>
+                            <SectionHeading
+                              as="h4"
+                              title={t('af.vertex_openapi_section')}
+                              hint={t('af.vertex_openapi_section_desc')}
+                            />
                             <Field
                               label={t('af.vertex_openapi_mode')}
-                              extra={t('af.vertex_openapi_mode_hint')}
+                              hint={t('af.vertex_openapi_mode_hint')}
                             >
                               <Segmented
                                 value={draft.openapi_mode ?? 'inherit'}
@@ -1164,7 +1276,7 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                             <Field
                               label={t('af.vertex_openapi_location')}
                               htmlFor="af-vertex-openapi-location"
-                              extra={t('af.vertex_openapi_location_hint')}
+                              hint={t('af.vertex_openapi_location_hint')}
                             >
                               <Input
                                 id="af-vertex-openapi-location"
@@ -1179,7 +1291,7 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                             <Field
                               label={t('af.vertex_openapi_models')}
                               htmlFor="af-vertex-openapi-models"
-                              extra={t('af.vertex_openapi_models_hint')}
+                              hint={t('af.vertex_openapi_models_hint')}
                             >
                               <Textarea
                                 id="af-vertex-openapi-models"
@@ -1206,7 +1318,7 @@ export const AuthFileDetailDrawer: React.FC<AuthFileDetailDrawerProps> = ({
                         <Field
                           className={styles['field-grid-wide']}
                           label={t('af.field_excluded_models')}
-                          extra={t('af.field_excluded_models_hint')}
+                          hint={t('af.field_excluded_models_hint')}
                         >
                           <OAuthExcludedModelsPanel
                             rules={normalizeExcludedModelRules(normalizeExcludedModelsText(draft.excluded_models))}

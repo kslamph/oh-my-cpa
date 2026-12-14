@@ -68,9 +68,6 @@ type Service struct {
 	// result with its own older snapshot. A lock rather than a cooldown: the second
 	// check still runs and still fetches, it just cannot publish out of order.
 	checkLocks map[string]*sync.Mutex
-	// bookkeepingBudget overrides `bookkeepingTimeout` for tests, which need to exercise a fetch
-	// slower than the budget without waiting the budget out.
-	bookkeepingBudget time.Duration
 	// sweepTick overrides `SweepTick` for tests, which need to exercise the schedule without
 	// waiting a minute for the loop's next wake.
 	sweepTick time.Duration
@@ -80,6 +77,10 @@ type Service struct {
 	// A validator only describes the page it came from, so a conditional request is
 	// only safe while the cached snapshot was that single page.
 	singlePageByProduct map[string]bool
+	// floorBypassed grants one unthrottled check per product after credentials or outbound
+	// routing change, so an operator who fixes server.github-token or proxy settings can
+	// re-verify immediately without waiting out CheckFloor.
+	floorBypassed map[string]bool
 
 	stargazers stargazerCache
 }
@@ -149,6 +150,7 @@ func New(options Options) (*Service, error) {
 		truncatedByProduct:  make(map[string]bool, len(products)),
 		checkLocks:          make(map[string]*sync.Mutex, len(products)),
 		singlePageByProduct: make(map[string]bool, len(products)),
+		floorBypassed:       make(map[string]bool, len(products)),
 	}
 	for _, product := range products {
 		service.checkLocks[product.Key] = &sync.Mutex{}
@@ -169,6 +171,33 @@ func (s *Service) ProductFor(key string) (Product, bool) {
 		}
 	}
 	return Product{}, false
+}
+
+// ResetCheckFloor allows the next Check or CheckReportingFreshness call for each product
+// to bypass CheckFloor once. Call this after GitHub credentials or outbound proxy settings
+// change so the operator does not wait 15 minutes to verify the fix.
+func (s *Service) ResetCheckFloor() {
+	s.mutex.Lock()
+	for _, product := range s.products {
+		s.floorBypassed[product.Key] = true
+	}
+	s.mutex.Unlock()
+
+	s.stargazers.mutex.Lock()
+	if !s.stargazers.isKnown {
+		s.stargazers.attemptedAt = time.Time{}
+	}
+	s.stargazers.mutex.Unlock()
+}
+
+func (s *Service) consumeFloorBypass(productKey string) bool {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if !s.floorBypassed[productKey] {
+		return false
+	}
+	delete(s.floorBypassed, productKey)
+	return true
 }
 
 // ForgetStoredValidators drops persisted ETags at start-up.
@@ -250,8 +279,10 @@ func (s *Service) check(ctx context.Context, productKey string, force bool) (Com
 	// Reuse the stored answer rather than spending a shared budget on a question that was
 	// just answered. `attempted_at_ms` is the right clock for this: a failed attempt also
 	// must not be repeated immediately, or a broken feed would be hammered and the operator
-	// would see the same error re-fetched on every page view.
-	if !force && s.withinFloor(ctx, productKey) {
+	// would see the same error re-fetched on every page view. A one-shot bypass granted by
+	// ResetCheckFloor overrides this once after credential or route changes.
+	bypassFloor := s.consumeFloorBypass(productKey)
+	if !force && !bypassFloor && s.withinFloor(ctx, productKey) {
 		return s.comparisonFor(ctx, productKey, ""), false, nil
 	}
 
@@ -276,7 +307,7 @@ func (s *Service) check(ctx context.Context, productKey string, force bool) (Com
 	// reintroducing the exact failure the detached context exists to prevent. The phases are the
 	// attempt, the outcome, and the snapshot publication.
 	bookkeeping := func() (context.Context, context.CancelFunc) {
-		return context.WithTimeout(context.WithoutCancel(ctx), s.bookkeepingTimeout())
+		return context.WithTimeout(context.WithoutCancel(ctx), bookkeepingTimeout)
 	}
 
 	attemptCtx, cancelAttempt := bookkeeping()
@@ -386,14 +417,6 @@ func (s *Service) outcome() {
 	if s.onOutcome != nil {
 		s.onOutcome()
 	}
-}
-
-// bookkeepingTimeout returns the budget for one bookkeeping phase.
-func (s *Service) bookkeepingTimeout() time.Duration {
-	if s.bookkeepingBudget > 0 {
-		return s.bookkeepingBudget
-	}
-	return bookkeepingTimeout
 }
 
 // withinFloor reports whether the last attempt is recent enough to answer from the store.

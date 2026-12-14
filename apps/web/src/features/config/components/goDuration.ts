@@ -17,7 +17,8 @@ export type Min100msDurationIssue =
 export type ConfigStringIssue =
   | WholeSecondDurationIssue
   | Min100msDurationIssue
-  | { kind: 'positive_duration' };
+  | { kind: 'positive_duration' }
+  | { kind: 'http_control_chars' };
 
 export type ConfigScalarIssue =
   | ConfigStringIssue
@@ -246,12 +247,52 @@ function validatePositiveDuration(raw: unknown): ConfigStringIssue | null {
   return parsed !== null && parsed > 0n ? null : { kind: 'positive_duration' };
 }
 
+/**
+ * Matches CPA's `MetaConfig.Validate()` check for `idle-conn-timeout`:
+ * blank/absent uses the runtime default (60s), while any explicit value trims
+ * Go whitespace and must parse as a positive Go duration.
+ */
+export function validateTrimmedPositiveDuration(raw: unknown): ConfigStringIssue | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') {
+    return { kind: 'positive_duration' };
+  }
+  const trimmed = trimGoSpace(String(raw));
+  if (trimmed === '') return null;
+  const parsed = parseGoDurationNs(trimmed);
+  return parsed !== null && parsed > 0n ? null : { kind: 'positive_duration' };
+}
+
+/**
+ * Matches CPA's `GoogleUltraConfig.Validate()` check for `client-version`:
+ * blank/absent is allowed (leaving the provider disabled), while any explicit
+ * value must not contain HTTP control characters (< 0x20 or 0x7f).
+ */
+export function validateHttpHeaderValue(raw: unknown): ConfigStringIssue | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') {
+    return { kind: 'http_control_chars' };
+  }
+  const text = trimGoSpace(String(raw));
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) {
+      return { kind: 'http_control_chars' };
+    }
+  }
+  return null;
+}
+
 function validateStringField(field: ConfigFieldDefinition, value: unknown): ConfigStringIssue | null {
   switch (field.stringValidation) {
     case 'positive_duration':
       return validatePositiveDuration(value);
+    case 'trimmed_positive_duration':
+      return validateTrimmedPositiveDuration(value);
     case 'min_100ms_duration':
       return validateMin100msDuration(value);
+    case 'http_header_value':
+      return validateHttpHeaderValue(value);
     default:
       return validateWholeSecondDuration(value);
   }
@@ -300,6 +341,8 @@ export function formatConfigStringIssue(issue: ConfigStringIssue, t: TFunc): str
   switch (issue.kind) {
     case 'positive_duration':
       return t('cfg.f_ag_refresh_lead_err');
+    case 'http_control_chars':
+      return t('cfg.f_google_ultra_client_version_err_ctrl');
     case 'invalid_100ms_duration':
       return t('cfg.f_kv_store_sync_interval_err_invalid');
     case 'too_short_100ms':
