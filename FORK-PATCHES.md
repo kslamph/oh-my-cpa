@@ -176,3 +176,8 @@ The first deploy of a build that contains migration 082 (v0.4.26 and later) need
 - Merged upstream `v0.4.30` (`9ceeaf5b`) into `sync/v0.4.26` (`163a9e68`), then merged `feat/routing-caller-key` (`f5b94606`, O9).
 - Conflicts (2): `apps/web/src/shared/i18n/locales/zh/logs.ts` (kept O1's `audit.action.api_key.model_access` alongside upstream's `凭据` wording) and `internal/api/state_coordinator.go` (kept upstream's `ClientAPIKeysFromView` while still loading O1's `ClientKeyModelAccess` via `client.ClientKeyAccess`).
 - Carries O1, O2, O3, O4, O5, O8, O9 (routing caller key), and new O10 (Anthropic CPA proxy + Claude Code fingerprints).
+
+## v0.4.31 sync state (branch `sync/v0.4.31`)
+- Merged upstream `v0.4.31` (`f5b21f1b`) into `sync/v0.4.30` (`8a31dcd0`) with zero conflicts (10 overlapping files auto-merged and semantically verified; `docs/openapi/swagger.json` regenerated via `pnpm openapi:generate`).
+- No new database migrations (stays at schema 82); upstream #1047 (file-backed API-key plugin credential profiles) landed upstream.
+- Carries O1, O2, O3, O4, O5, O8, O9, O10, and the `enterprise-certificate-proxy v0.3.22` pin (upstream still pins `v0.3.21`).
