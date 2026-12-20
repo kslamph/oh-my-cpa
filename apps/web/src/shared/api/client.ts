@@ -85,14 +85,22 @@ import {
   ReleaseProduct,
   DataRetentionResponse,
 } from '../types/system';
-import type {
-  PluginConfigResponse,
-  PluginDeleteResponse,
-  PluginInstallResponse,
-  PluginSettings,
-  PluginSettingsUpdate,
-  PluginsResponse,
-  PluginStoreResponse,
+import {
+  formatPluginScopedRoutePath,
+  isValidPluginId,
+  normalizePluginRouteSubpath,
+  PLUGIN_LEGACY_MANAGEMENT_PREFIX,
+  PLUGIN_OWNER_HEADER,
+  pluginScopedRouteHeaders,
+  type PluginConfigResponse,
+  type PluginDeleteResponse,
+  type PluginInstallResponse,
+  type PluginItem,
+  type PluginManagementRouteMethod,
+  type PluginSettings,
+  type PluginSettingsUpdate,
+  type PluginsResponse,
+  type PluginStoreResponse,
 } from '../types/plugin';
 import type {
   PricingAttention,
@@ -389,7 +397,38 @@ export function recordProviderLayoutRevision(keys: Iterable<string> | 'all', rev
   }
 }
 
-export async function requestResponse(path: string, options: RequestInit = {}): Promise<Response> {
+// Ambient low-priority flag for speculative background/hover/idle prefetches so they pass
+// Fetch API `priority: 'low'` without competing against user-initiated requests.
+let lowPriorityFetchDepth = 0;
+
+export function runWithLowFetchPriority<T>(fn: () => T): T {
+  lowPriorityFetchDepth += 1;
+  try {
+    return fn();
+  } finally {
+    lowPriorityFetchDepth -= 1;
+  }
+}
+
+export function registerBootstrapPreferences(
+  data: { preferences?: Record<string, unknown>; time_zone?: { server_timezone?: string } },
+  layoutRevision?: string,
+): Record<string, unknown> {
+  const rev = layoutRevision?.trim() || undefined;
+  const result: Record<string, unknown> = {
+    ...data.preferences,
+    omc_server_timezone: data.time_zone?.server_timezone ?? 'UTC',
+  };
+  responseProviderLayoutRevisions.set(result, rev);
+  recordProviderLayoutRevision('all', rev);
+  return result;
+}
+
+export async function requestResponse(
+  path: string,
+  options: RequestInit = {},
+  behavior?: { handleUnauthorized?: boolean },
+): Promise<Response> {
   const { apiBaseUrl } = getAppConfig();
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const authBaseUrl = `${apiRoot()}/api/auth`;
@@ -398,6 +437,7 @@ export async function requestResponse(path: string, options: RequestInit = {}): 
       ? candidatePath
       : `${apiBaseUrl}${candidatePath}`;
   const url = resolveUrl(cleanPath);
+  const effectivePriority = lowPriorityFetchDepth > 0 && !('priority' in options) ? 'low' : undefined;
 
   const rawFetch = async (targetPath: string, targetOptions: RequestInit = {}): Promise<Response> => {
     const normalized = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
@@ -409,7 +449,13 @@ export async function requestResponse(path: string, options: RequestInit = {}): 
     if (targetOptions.body && typeof targetOptions.body === 'string' && !targetHeaders['Content-Type']) {
       targetHeaders['Content-Type'] = 'application/json';
     }
-    return fetch(targetUrl, { ...targetOptions, credentials: 'same-origin', headers: targetHeaders });
+    const fetchInit: RequestInit & { priority?: 'high' | 'low' | 'auto' } = {
+      ...targetOptions,
+      credentials: 'same-origin',
+      headers: targetHeaders,
+      ...(effectivePriority ? { priority: effectivePriority } : {}),
+    };
+    return fetch(targetUrl, fetchInit);
   };
 
   let response: Response;
@@ -449,7 +495,7 @@ export async function requestResponse(path: string, options: RequestInit = {}): 
   }
   if (!response.ok) {
     const error = await readError(response);
-    if (response.status === 401) unauthorizedHandler?.();
+    if (response.status === 401 && behavior?.handleUnauthorized !== false) unauthorizedHandler?.();
     throw new ApiError(error.message, response.status, error.data, error.demoBlocked);
   }
   // Sandbox-handled mutations persist in the visitor's browser session; only server-side
@@ -1106,8 +1152,9 @@ export const api = {
     });
   },
 
-  async getRouting(): Promise<RoutingBoard> {
-    return request<RoutingBoard>('/management/routing', { method: 'GET' });
+  async getRouting(options?: { fresh?: boolean }): Promise<RoutingBoard> {
+    const query = options?.fresh ? '?fresh=1' : '';
+    return request<RoutingBoard>(`/management/routing${query}`, { method: 'GET' });
   },
 
   async getRoutingModels(): Promise<RoutingModels> {
@@ -1533,6 +1580,95 @@ export const api = {
   },
 
   /**
+   * Invokes a plugin-owned management route through Plugin Host, preferring CPA
+   * v8.1.29+'s scoped `/v8/management/plugin-routes/<id>/<subpath>` endpoint with
+   * `runtime_generation` and `artifact_sha256` assertions from the plugin's v8 entry,
+   * and falling back to `/v0/management<subpath>` (preserving `X-OMC-Plugin-ID` for
+   * owner binding on v8 gateways) when runtime generation is unavailable.
+   *
+   * Plugin `401` responses are kept separate from console session expiry, and empty,
+   * `HEAD`, or non-JSON success responses are returned without failing JSON decoding.
+   */
+  async invokePluginRoute<T = unknown>(
+    plugin: Pick<PluginItem, 'id' | 'runtime_generation' | 'artifact_sha256'>,
+    method: PluginManagementRouteMethod,
+    routeOrSubpath: string,
+    options: { query?: string; body?: BodyInit; headers?: Record<string, string>; signal?: AbortSignal } = {},
+  ): Promise<T> {
+    const subpath = normalizePluginRouteSubpath(routeOrSubpath);
+    if (!subpath) {
+      throw new Error('Invalid plugin management route path');
+    }
+    const pluginId = plugin.id?.trim() ?? '';
+    if (!pluginId || !isValidPluginId(pluginId)) {
+      throw new Error('Invalid plugin ID');
+    }
+    const scopedHeaders = pluginScopedRouteHeaders(plugin);
+    let hostTarget: string;
+    if (scopedHeaders) {
+      const scopedTarget = formatPluginScopedRoutePath(pluginId, subpath);
+      if (!scopedTarget) {
+        throw new Error('Invalid plugin ID');
+      }
+      hostTarget = scopedTarget;
+    } else {
+      hostTarget = `${PLUGIN_LEGACY_MANAGEMENT_PREFIX}${subpath}`;
+    }
+    const ownerHeaderLower = PLUGIN_OWNER_HEADER.toLowerCase();
+    const scopedHeaderNames = new Set(Object.keys(scopedHeaders ?? {}).map((key) => key.toLowerCase()));
+    const headers: Record<string, string> = {};
+    const seenHeaderNames = new Set<string>();
+    for (const [key, value] of Object.entries(options.headers ?? {})) {
+      const lower = key.toLowerCase();
+      if ((lower === ownerHeaderLower || scopedHeaderNames.has(lower)) && value.trim() === '') {
+        continue;
+      }
+      headers[key] = value;
+      seenHeaderNames.add(lower);
+    }
+    if (scopedHeaders) {
+      for (const [key, value] of Object.entries(scopedHeaders)) {
+        if (!seenHeaderNames.has(key.toLowerCase())) {
+          headers[key] = value;
+        }
+      }
+    } else if (!seenHeaderNames.has(ownerHeaderLower)) {
+      headers[PLUGIN_OWNER_HEADER] = pluginId;
+    }
+    const rawQuery = options.query?.replace(/^\?/, '') ?? '';
+    const search = rawQuery ? `?${rawQuery}` : '';
+    const response = await requestResponse(
+      `/plugin-host${hostTarget}${search}`,
+      {
+        method,
+        body: options.body,
+        headers,
+        signal: options.signal,
+      },
+      { handleUnauthorized: false },
+    );
+    if (method === 'HEAD' || response.status === 204 || response.status === 205) {
+      return undefined as T;
+    }
+    const text = await response.text();
+    if (!text) {
+      return undefined as T;
+    }
+    const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+    if (contentType.includes('application/json') || contentType.includes('+json')) {
+      return JSON.parse(text) as T;
+    }
+    if (!contentType) {
+      try {
+        return JSON.parse(text) as T;
+      } catch {
+        return text as T;
+      }
+    }
+    return text as T;
+  },
+
+  /**
    * The gateway credential the console mirrors into browser storage for plugin
    * pages, which is where a page written for CPAMC looks for it.
    */
@@ -1793,6 +1929,17 @@ export const api = {
     if (!response.body) throw new QuotaRefreshStreamCut();
     for await (const frame of readSSE(response.body)) {
       if (frame.event === 'quota') onQuota(JSON.parse(frame.data) as QuotaItem);
+      else if (frame.event === 'error') {
+        let payload: { error?: string; message?: string; code?: string } | undefined;
+        try {
+          const parsed: unknown = JSON.parse(frame.data);
+          if (parsed && typeof parsed === 'object') payload = parsed as { error?: string; message?: string; code?: string };
+        } catch {
+          payload = undefined;
+        }
+        const message = payload?.error || payload?.message || payload?.code || frame.data || 'quota refresh failed';
+        throw new ApiError(message, response.status >= 400 ? response.status : 500, payload);
+      }
       else if (frame.event === 'done') return;
     }
     throw new QuotaRefreshStreamCut();

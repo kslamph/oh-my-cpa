@@ -6,6 +6,8 @@ import { useBlocker } from 'react-router-dom';
 import { cn } from '@/shared/lib/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, apiErrorCode, describeError } from '../../shared/api/client';
+import { DEFAULT_SWR_STALE_TIME_MS } from '../../shared/api/queryKeys';
+import { useIsRouteActive } from '../../shared/performance/routeContract';
 import { useT } from '../../shared/i18n';
 import type { MessageKey, TFunc } from '../../shared/i18n/catalog';
 import { AppModal } from '../../shared/components/common/AppModal';
@@ -20,6 +22,7 @@ import { LoadFailure, Notice, useConfirmModal, useToast } from '../../shared/com
 import { useProviderBranding } from '../../shared/hooks/useProviderBranding';
 import { useIsPhoneViewport } from '../../shared/hooks/useIsPhoneViewport';
 import {
+  isValidCooldownStatusCode,
   routingMemberAffinitySelectors,
   type RoutingBoard,
   type RoutingMember,
@@ -62,6 +65,7 @@ const SETTING_LABELS: Record<RoutingSettingKey, MessageKey> = {
   max_retry_interval: 'cfg.max_retry_interval',
   disable_cooling: 'cfg.f_disable_cooling',
   transient_error_cooldown_seconds: 'cfg.f_transient_cooldown',
+  cooldown_status_code: 'cfg.f_cooldown_status_code',
 };
 
 const RESULT_GROUPS: Record<string, MessageKey> = {
@@ -76,12 +80,21 @@ function describeValue(t: TFunc, value: unknown): string {
   return String(value);
 }
 
+function describeSettingValue(t: TFunc, field: string | undefined, value: unknown): string {
+  if (field === 'cooldown_status_code' && value === 0) {
+    return t('orch.value_default_code', { code: 429 });
+  }
+  return describeValue(t, value);
+}
+
 function describeChange(t: TFunc, change: RoutingChange, displayName: (key: string) => string): string {
-  const from = describeValue(t, change.from);
-  const to = describeValue(t, change.to);
   if (change.kind === 'setting') {
+    const from = describeSettingValue(t, change.field, change.from);
+    const to = describeSettingValue(t, change.field, change.to);
     return t('orch.change_setting', { name: t(SETTING_LABELS[change.field as RoutingSettingKey]), from, to });
   }
+  const from = describeValue(t, change.from);
+  const to = describeValue(t, change.to);
   return t(change.kind === 'priority' ? 'orch.change_priority' : 'orch.change_weight', { name: displayName(change.key), from, to });
 }
 
@@ -100,10 +113,17 @@ export function RoutingPage() {
   const modal = useConfirmModal();
   const queryClient = useQueryClient();
   const isPhone = useIsPhoneViewport();
+  const isRouteActive = useIsRouteActive();
 
-  const boardQuery = useQuery({ queryKey: ROUTING_QUERY_KEY, queryFn: () => api.getRouting(), staleTime: 0, refetchOnMount: 'always' });
-  const [baseline, setBaseline] = React.useState<RoutingBoard | null>(null);
-  const [draft, setDraft] = React.useState<RoutingDraft | null>(null);
+  const freshFetchCountRef = React.useRef(0);
+  const boardQuery = useQuery({
+    queryKey: ROUTING_QUERY_KEY,
+    queryFn: () => api.getRouting(freshFetchCountRef.current > 0 ? { fresh: true } : undefined),
+    staleTime: DEFAULT_SWR_STALE_TIME_MS,
+  });
+  const [baseline, setBaseline] = React.useState<RoutingBoard | null>(() => boardQuery.data ?? null);
+  const [draft, setDraft] = React.useState<RoutingDraft | null>(() => (boardQuery.data ? draftFromBoard(boardQuery.data) : null));
+  const [cooldownStatusDraft, setCooldownStatusDraft] = React.useState<string | null>(null);
   const [landedKey, setLandedKey] = React.useState<string | null>(null);
   const [announcement, setAnnouncement] = React.useState('');
   const [lensModel, setLensModel] = React.useState<string | undefined>(undefined);
@@ -116,7 +136,8 @@ export function RoutingPage() {
   }, []);
 
   const diff = React.useMemo(() => (baseline && draft ? diffPlan(baseline, draft) : null), [baseline, draft]);
-  const isDirty = Boolean(diff && diff.changes.length > 0);
+  const hasCooldownStatusDraft = cooldownStatusDraft !== null;
+  const isDirty = Boolean((diff && diff.changes.length > 0) || hasCooldownStatusDraft);
   const latest = boardQuery.data;
   const hasRemoteChange = Boolean(latest && baseline && latest.revision !== baseline.revision);
 
@@ -128,12 +149,13 @@ export function RoutingPage() {
   const isAwaitingReadbackRef = React.useRef(isAwaitingReadback);
   isAwaitingReadbackRef.current = isAwaitingReadback;
   React.useEffect(() => {
-    if (latest && !isDirtyRef.current && !isAwaitingReadbackRef.current) {
+    if (latest && latest !== baseline && !isDirtyRef.current && !isAwaitingReadbackRef.current) {
       setBaseline(latest);
       setDraft(draftFromBoard(latest));
+      setCooldownStatusDraft(null);
       setIsAwaitingReadback(false);
     }
-  }, [latest]);
+  }, [latest, baseline]);
 
   const modelsQuery = useQuery({
     queryKey: ROUTING_MODELS_QUERY_KEY,
@@ -198,6 +220,7 @@ export function RoutingPage() {
   const adopt = React.useCallback((board: RoutingBoard) => {
     setBaseline(board);
     setDraft(draftFromBoard(board));
+    setCooldownStatusDraft(null);
     setIsAwaitingReadback(false);
     queryClient.setQueryData(ROUTING_QUERY_KEY, board);
   }, [queryClient]);
@@ -216,6 +239,17 @@ export function RoutingPage() {
     setAnnouncement(t('orch.moved', { name: displayName(key), n: tierIndexOf(tiers, key) + 1 }));
   };
 
+  const refetchFreshBoard = React.useCallback(async () => {
+    // Keep freshness enabled across every automatic retry attempt of this refetch
+    // so a transient failure on attempt 1 cannot retry against a cached projection.
+    freshFetchCountRef.current += 1;
+    try {
+      return await boardQuery.refetch();
+    } finally {
+      freshFetchCountRef.current -= 1;
+    }
+  }, [boardQuery]);
+
   const applyMutation = useMutation({
     mutationFn: (plan: RoutingPlanRequest) => api.patchRouting(plan),
     onMutate: () => queryClient.cancelQueries({ queryKey: ROUTING_QUERY_KEY }),
@@ -231,7 +265,7 @@ export function RoutingPage() {
         // A submitted plan is no longer a safe baseline. Keep editing and another apply blocked
         // until a successful read confirms what landed, even when that read initially fails.
         setIsAwaitingReadback(true);
-        const readback = await boardQuery.refetch();
+        const readback = await refetchFreshBoard();
         if (readback.isSuccess && readback.data) adopt(readback.data);
       }
       if (outcome.is_complete) {
@@ -337,27 +371,30 @@ export function RoutingPage() {
   }, [releaseAffinityMutation, releaseSessionId]);
 
   const reload = async () => {
-    const result = await boardQuery.refetch();
+    const result = await refetchFreshBoard();
     if (result.isSuccess && result.data) adopt(result.data);
   };
 
   const isEditingDisabled = applyMutation.isPending || isAwaitingReadback;
-  const shouldProtectDraft = isDirty || isEditingDisabled;
-  const routeBlocker = useBlocker(({ currentLocation, nextLocation }) => (
-    shouldProtectDraft && currentLocation.pathname !== nextLocation.pathname
-  ));
+  const shouldProtectDraft = isRouteActive && (isDirty || isEditingDisabled);
+  const [isBlockingDeparture, setIsBlockingDeparture] = React.useState(false);
   React.useEffect(() => {
-    if (routeBlocker.state !== 'blocked') return;
-    const confirmation = modal.confirm({
-      title: t('orch.leave_title'),
-      content: t('orch.leave_desc'),
-      okText: t('orch.leave_confirm'),
-      cancelText: t('common.cancel'),
-      onOk: () => routeBlocker.proceed(),
-      onCancel: () => routeBlocker.reset(),
-    });
-    return () => confirmation.destroy();
-  }, [modal, routeBlocker, t]);
+    if (!isRouteActive) {
+      setIsBlockingDeparture(false);
+      setIsReleaseSessionOpen(false);
+    }
+  }, [isRouteActive]);
+  const handleConfirmLeave = React.useCallback(() => {
+    // When awaiting post-write readback, keep the readback guard active until a
+    // replacement read succeeds, then adopt that board so returning does not stay stuck.
+    if (isAwaitingReadback) {
+      void refetchFreshBoard().then((result) => {
+        if (result.isSuccess && result.data) adopt(result.data);
+      });
+      return;
+    }
+    if (latest) adopt(latest);
+  }, [adopt, isAwaitingReadback, latest, refetchFreshBoard]);
   React.useEffect(() => {
     if (!shouldProtectDraft) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -380,7 +417,7 @@ export function RoutingPage() {
     return (
       <div className="terminal-page terminal-page-stack" data-testid="routing-page">
         <PageHeader title={t('orch.title')} />
-        <LoadFailure title={t('orch.load_failed')} error={boardQuery.error} onRetry={() => void boardQuery.refetch()} />
+        <LoadFailure title={t('orch.load_failed')} error={boardQuery.error} onRetry={() => void reload()} />
       </div>
     );
   }
@@ -399,6 +436,17 @@ export function RoutingPage() {
       </PopoverContent>
     </Popover>
   );
+
+  const hasInvalidCooldownStatus = hasCooldownStatusDraft || Boolean(
+    diff?.request.settings?.cooldown_status_code !== undefined
+    && !isValidCooldownStatusCode(draft.settings.cooldown_status_code),
+  );
+  const changeCount = diff.changes.length + (hasCooldownStatusDraft && diff.request.settings?.cooldown_status_code === undefined ? 1 : 0);
+  const saveDisabledReason = isAwaitingReadback
+    ? t('orch.readback_pending')
+    : hasInvalidCooldownStatus
+      ? t('cfg.f_cooldown_status_code_err_range')
+      : undefined;
 
   return (
     <div ref={pageRef} className={cn('terminal-page terminal-page-stack', isDirty && styles['has-dirty-bar'])} data-testid="routing-page">
@@ -462,6 +510,8 @@ export function RoutingPage() {
         <aside className={styles['aside']}>
           <PolicyStrip
             settings={draft.settings}
+            cooldownStatusDraft={cooldownStatusDraft}
+            onCooldownStatusDraftChange={setCooldownStatusDraft}
             disabled={isEditingDisabled}
             onChange={(settings) => setDraft({ ...draft, settings })}
             onOpenReleaseSession={() => setIsReleaseSessionOpen(true)}
@@ -469,7 +519,7 @@ export function RoutingPage() {
         </aside>
       </div>
       <AppModal
-        open={isReleaseSessionOpen}
+        open={isRouteActive && isReleaseSessionOpen}
         size="small"
         title={t('orch.release_session_title')}
         description={t('orch.release_session_desc')}
@@ -504,19 +554,69 @@ export function RoutingPage() {
       <ConfigDirtyBar
         isDirty={isDirty}
         isSaving={applyMutation.isPending}
-        disabled={isAwaitingReadback}
-        disabledReason={isAwaitingReadback ? t('orch.readback_pending') : undefined}
+        disabled={isAwaitingReadback || hasInvalidCooldownStatus}
+        disabledReason={saveDisabledReason}
         isDiscardDisabled={isAwaitingReadback}
         onHeightChange={updateDirtyHeight}
-        label={t('orch.changes', { n: diff.changes.length })}
-        extra={review}
+        label={t('orch.changes', { n: changeCount })}
+        extra={diff.changes.length > 0 ? review : undefined}
         confirmTitle={t('orch.confirm_title')}
         confirmDescription={t('orch.confirm_desc')}
         onSave={() => applyMutation.mutate({ revision: baseline.revision, ...diff.request })}
         onDiscard={() => latest && adopt(latest)}
       />
+      {isRouteActive && (shouldProtectDraft || isBlockingDeparture) && (
+        <RoutingDepartureBlocker
+          when={shouldProtectDraft}
+          modal={modal}
+          t={t}
+          onConfirmLeave={handleConfirmLeave}
+          onBlockedChange={setIsBlockingDeparture}
+        />
+      )}
     </div>
   );
+}
+
+function RoutingDepartureBlocker({
+  when,
+  modal,
+  t,
+  onConfirmLeave,
+  onBlockedChange,
+}: {
+  when: boolean;
+  modal: ReturnType<typeof useConfirmModal>;
+  t: ReturnType<typeof useT>;
+  onConfirmLeave: () => void;
+  onBlockedChange: (blocked: boolean) => void;
+}) {
+  const dismissedRef = React.useRef(false);
+  const routeBlocker = useBlocker(({ currentLocation, nextLocation }) => (
+    when && !dismissedRef.current && currentLocation.pathname !== nextLocation.pathname
+  ));
+  const isBlocked = routeBlocker.state === 'blocked';
+  React.useEffect(() => {
+    onBlockedChange(isBlocked);
+    return () => onBlockedChange(false);
+  }, [isBlocked, onBlockedChange]);
+  React.useEffect(() => {
+    if (routeBlocker.state !== 'blocked') return;
+    const confirmation = modal.confirm({
+      title: t('orch.leave_title'),
+      content: t('orch.leave_desc'),
+      okText: t('orch.leave_confirm'),
+      cancelText: t('common.cancel'),
+      onOk: () => {
+        onConfirmLeave();
+        dismissedRef.current = true;
+        routeBlocker.proceed();
+      },
+      onCancel: () => routeBlocker.reset(),
+    });
+    return () => confirmation.destroy();
+  }, [modal, onConfirmLeave, routeBlocker, t]);
+  return null;
 }
 
 export default RoutingPage;

@@ -31,6 +31,7 @@ import {
 import { useIsPhoneViewport } from '../../shared/hooks/useIsPhoneViewport';
 import { useT } from '../../shared/i18n';
 import type { MessageKey } from '../../shared/i18n/catalog';
+import type { CredentialNoticeId } from './credentialFacts';
 import type { AuthFileStatusFilter } from './credentials/authFileLogic';
 import { HEALTH_BUCKETS, type HealthBucket, type HealthLens } from './fleetPresentation';
 import type { OAuthWorkspaceLayout, OAuthWorkspaceQuotaFilter, OAuthWorkspaceSortKey } from './oauthWorkspaceLogic';
@@ -38,9 +39,9 @@ import styles from './FleetHeader.module.css';
 
 const BUCKET_LABELS: Record<HealthBucket, MessageKey> = {
   attention: 'omc.fleet_health_attention',
-  stale: 'omc.fleet_health_stale',
+  stale: 'quota.status_stale',
   healthy: 'omc.fleet_health_healthy',
-  disabled: 'omc.fleet_health_disabled',
+  disabled: 'af.disabled',
 };
 
 /**
@@ -76,6 +77,7 @@ function HealthFilter({ counts, isPending, lens, onLens }: Pick<FleetToolbarProp
 }
 
 export interface FleetToolbarProps {
+  pageSelection?: React.ReactNode;
   search: string;
   onSearch: (value: string) => void;
   counts: Record<HealthBucket, number>;
@@ -84,9 +86,12 @@ export interface FleetToolbarProps {
   onLens: (lens: HealthLens) => void;
   status: AuthFileStatusFilter;
   quota: OAuthWorkspaceQuotaFilter;
+  notice: CredentialNoticeId | 'all';
+  /** The notices the credentials in scope carry, by name, with how many carry each. */
+  notices: readonly { id: CredentialNoticeId; name: string; count: number }[];
   sort: OAuthWorkspaceSortKey;
   isViewLoaded: boolean;
-  onFilters: (changes: { status?: AuthFileStatusFilter; quota?: OAuthWorkspaceQuotaFilter }) => void;
+  onFilters: (changes: { status?: AuthFileStatusFilter; quota?: OAuthWorkspaceQuotaFilter; notice?: CredentialNoticeId | 'all' }) => void;
   onSort: (sort: OAuthWorkspaceSortKey) => void;
   onReset: () => void;
   layout: OAuthWorkspaceLayout;
@@ -124,16 +129,20 @@ const SORTS: { key: OAuthWorkspaceSortKey; label: MessageKey; icon?: React.React
  * the search on a line of its own over the verdicts and the tools on a narrow one.
  */
 export function FleetToolbar({
-  search, onSearch, counts, isPending, lens, onLens, status, quota, sort, isViewLoaded, onFilters, onSort, onReset, layout, onLayout, isSelecting, onSelecting, refresh,
+  pageSelection, search, onSearch, counts, isPending, lens, onLens, status, quota, notice, notices, sort, isViewLoaded, onFilters, onSort, onReset, layout, onLayout, isSelecting, onSelecting, refresh,
 }: FleetToolbarProps) {
   const t = useT();
   const isPhone = useIsPhoneViewport();
-  const filterCount = Number(status !== 'all') + Number(quota !== 'all');
+  const filterCount = Number(status !== 'all') + Number(quota !== 'all') + Number(notice !== 'all');
+  const canReset = isViewLoaded && (filterCount > 0 || lens !== 'all' || sort !== 'custom' || search.trim() !== '');
   const sortLabel = t(SORTS.find((entry) => entry.key === sort)?.label ?? 'omc.sort_custom');
   return (
     <div className={styles.frame}>
     <div className={styles.toolbar}>
-      <SearchInput className={styles.search} value={search} onChange={onSearch} label={t('af.search_ph')} />
+      <div className={styles.search}>
+        {pageSelection}
+        <SearchInput value={search} onChange={onSearch} label={t('af.search_ph')} />
+      </div>
       <HealthFilter counts={counts} isPending={isPending} lens={lens} onLens={onLens} />
       {/* What narrows and orders the list sits with the search; how it is drawn and refreshed, with
           the verdicts. On a wide page the two groups read as one row of tools. */}
@@ -141,60 +150,76 @@ export function FleetToolbar({
         <Popover>
           <PopoverTrigger
             render={
-              <Button
-                variant={filterCount > 0 ? 'active' : 'secondary'}
-                className={styles['tool-button']}
-                icon={<FilterOutlined />}
-                aria-label={t('events.more_filters')}
-                aria-controls="oauth-collection-filters"
-                data-testid="oauth-filter-toggle"
-              >
-                {filterCount > 0 && <span className={styles['tool-count']}>{filterCount}</span>}
-              </Button>
+              <Tooltip title={t('events.more_filters')}>
+                <Button
+                  variant={filterCount > 0 ? 'active' : 'secondary'}
+                  className={styles['tool-button']}
+                  icon={<FilterOutlined />}
+                  aria-label={t('events.more_filters')}
+                  data-testid="oauth-filter-toggle"
+                >
+                  {filterCount > 0 && <span className={styles['tool-count']}>{filterCount}</span>}
+                </Button>
+              </Tooltip>
             }
           />
-          <PopoverContent placement="bottomRight">
-            <div className={styles.filters} id="oauth-collection-filters">
-              <label className={styles['filter-field']}>
-                <span className={styles['filter-label']}>{t('af.detail_status')}</span>
-                <Select<AuthFileStatusFilter>
-                  disabled={!isViewLoaded}
-                  value={status}
-                  onChange={(next) => onFilters({ status: next })}
-                  aria-label={t('af.detail_status')}
-                  options={[
-                    { value: 'all', label: t('af.status_all') },
-                    { value: 'enabled', label: t('af.enabled') },
-                    { value: 'disabled', label: t('af.disabled') },
-                    { value: 'problem', label: t('af.status_problem') },
-                  ]}
-                />
-              </label>
-              <label className={styles['filter-field']}>
-                <span className={styles['filter-label']}>{t('omc.tab_quota')}</span>
-                <Select<OAuthWorkspaceQuotaFilter>
-                  disabled={!isViewLoaded}
-                  value={quota}
-                  onChange={(next) => onFilters({ quota: next })}
-                  aria-label={t('omc.tab_quota')}
-                  options={[
-                    { value: 'all', label: t('common.all') },
-                    { value: 'attention', label: t('omc.quota_filter_attention') },
-                    { value: 'healthy', label: t('quota.status_normal') },
-                    { value: 'warning', label: t('quota.status_warning') },
-                    { value: 'exhausted', label: t('quota.status_exceeded') },
-                    { value: 'cooldown', label: t('quota.status_cooldown') },
-                    { value: 'stale', label: t('quota.status_stale') },
-                    { value: 'error', label: t('quota.status_error') },
-                    { value: 'unobserved', label: t('omc.quota_unobserved') },
-                    { value: 'unsupported', label: t('omc.quota_unsupported') },
-                  ]}
-                />
-              </label>
-              <Button size="sm" variant="ghost" disabled={!isViewLoaded} onClick={onReset} className={styles['filter-reset']}>
-                {t('omc.reset_filters')}
-              </Button>
+          <PopoverContent placement="bottomRight" className="grid w-72 gap-2" aria-label={t('events.more_filters')}>
+            <div className={styles.filters}>
+              <label htmlFor="oauth-status-filter">{t('af.detail_status')}</label>
+              <Select<AuthFileStatusFilter>
+                id="oauth-status-filter"
+                disabled={!isViewLoaded}
+                value={status}
+                onChange={(next) => onFilters({ status: next })}
+                options={[
+                  { value: 'all', label: t('common.all') },
+                  { value: 'enabled', label: t('af.enabled') },
+                  { value: 'disabled', label: t('af.disabled') },
+                  { value: 'problem', label: t('af.status_problem') },
+                ]}
+                popupMatchSelectWidth={false}
+              />
+              <label htmlFor="oauth-quota-filter">{t('omc.tab_quota')}</label>
+              <Select<OAuthWorkspaceQuotaFilter>
+                id="oauth-quota-filter"
+                disabled={!isViewLoaded}
+                value={quota}
+                onChange={(next) => onFilters({ quota: next })}
+                options={[
+                  { value: 'all', label: t('common.all') },
+                  { value: 'attention', label: t('omc.quota_filter_attention') },
+                  { value: 'healthy', label: t('quota.status_normal') },
+                  { value: 'warning', label: t('quota.status_warning') },
+                  { value: 'exhausted', label: t('quota.status_exceeded') },
+                  { value: 'cooldown', label: t('quota.status_cooldown') },
+                  { value: 'stale', label: t('quota.status_stale') },
+                  { value: 'error', label: t('quota.status_error') },
+                  { value: 'unobserved', label: t('omc.quota_unobserved') },
+                  { value: 'unsupported', label: t('omc.quota_unsupported') },
+                ]}
+                popupMatchSelectWidth={false}
+              />
+              {/* Only when there is one to find: a fleet without notices has nothing to narrow by. */}
+              {(notices.length > 0 || notice !== 'all') && (
+                <>
+                  <label htmlFor="oauth-notice-filter">{t('omc.notice_filter')}</label>
+                  <Select<CredentialNoticeId | 'all'>
+                    id="oauth-notice-filter"
+                    disabled={!isViewLoaded}
+                    value={notice}
+                    onChange={(next) => onFilters({ notice: next })}
+                    options={[
+                      { value: 'all', label: t('common.all') },
+                      ...notices.map(({ id, name, count }) => ({ value: id, label: t('omc.notice_filter_option', { name, n: count }) })),
+                    ]}
+                    popupMatchSelectWidth={false}
+                  />
+                </>
+              )}
             </div>
+            <Button size="sm" variant="ghost" disabled={!canReset} onClick={onReset} className="justify-self-end">
+              {t('omc.reset_filters')}
+            </Button>
           </PopoverContent>
         </Popover>
         <DropdownMenu>

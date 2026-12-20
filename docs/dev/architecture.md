@@ -51,7 +51,12 @@ exactly one place - the entry a CPAMC-native plugin page reads (see
 [Trusted plugin pages](#trusted-plugin-pages)) - and withdraws it when the session ends.
 
 Facade responses are handwritten allowlists. Default credential reads return
-masks and keyed-HMAC identities. Dedicated editing/reveal/export paths can expose
+masks and keyed-HMAC identities. Authenticated non-demo console HTML responses
+(`Cache-Control: no-store`, skipped in demo mode) may embed a bounded initial
+bootstrap snapshot limited strictly to those same handwritten allowlisted `/api`
+DTOs (preferences, health, plugins, updates, repository metadata, pricing
+attention, identity directory, and landing-route auth-file/quota projections).
+Dedicated editing/reveal/export paths can expose
 only their intended credential material after the required audit succeeds; their
 caches must not answer ordinary masked reads. Never echo a submitted secret.
 Management keys, OAuth tokens and TLS private keys remain outside ordinary responses,
@@ -62,6 +67,14 @@ Audit admission is fail-closed. If recording the required attempt fails, do not
 execute the sensitive action. If recording a credential-read outcome fails, withhold
 the body. An upstream write already completed cannot be rolled back by pretending
 it failed; preserve that outcome while reporting audit trouble appropriately.
+Meta Muse and built-in GitHub Copilot quota reads download their stored credential file from
+CPA only after a fail-closed per-credential audit attempt, dispatch the upstream
+probe (`api.meta.ai` or `api.github.com`) through CPA's `api-call` endpoint, and
+never persist tokens or raw upstream bodies. By contrast, non-secret per-credential
+routing metadata (`model_aliases`, `prefix`, and sanitized `headers.User-Agent`
+for Codex quota probes) is projected internally via the watermark-cached catalog
+metadata reader, zeroing downloaded bytes immediately while leaving upstream
+authentication on CPA's server-side `$TOKEN$` substitution.
 
 ### Content Security Policy and external images
 
@@ -117,6 +130,7 @@ The authenticated host deliberately exposes native, possibly secret-bearing resp
 only from the configured CPA origin:
 
 - plugin resources under `/v0/resource/plugins/<id>/`, with no injected credential;
+- scoped plugin-owned management routes under `/v8/management/plugin-routes/<id>/<subpath>`, isolated from core `/v8/management/*`, `/v0/management/*` and `<provider>-auth-url` handlers, requiring `X-CPA-Plugin-Generation` and forwarding optional `X-CPA-Plugin-SHA256` (when a hosted page or console call invokes a plugin-owned `/v0/management/<subpath>` route on a gateway reporting v8 runtime identity, OMC prefers this scoped route and resolves `runtime_generation` and `artifact_sha256` from the plugin's v8 entry while honoring explicit caller assertion headers);
 - the `/v0/management/` and `/v8/management/` trees;
 - `GET /v1/models` with the caller's client authorization, never a server-key fallback.
 
@@ -136,11 +150,14 @@ carry it, and the plugin host still judges a page's own credential before CPA se
 The frame's parent document also carries the console's colour mode and reading
 language, which is what CPAMC's own document supplies to a page it embeds.
 
-API reads and writes record fixed surface/method/status, not caller path suffixes,
-queries, bodies, credentials or upstream transport errors. Responses are `no-store`.
-Configuration-affecting native writes join the same serialization and encrypted backup
-gate as console writes. Native plugin writes retain CPA's last-write semantics;
-do not promise the console's revision-checked editing contract for those calls.
+Unscoped API reads and writes record fixed surface/method/status, while validated scoped
+`/v8/management/plugin-routes/<id>/<subpath>` calls record the fixed scoped surface
+(`/v8/management/plugin-routes/`), owning plugin ID, method, and status; dynamic subpath
+segments, queries, bodies, credentials and upstream transport errors are never recorded.
+Responses are `no-store`.
+Configuration-affecting native writes and scoped plugin writes join the same serialization
+and encrypted backup gate as console writes. Native plugin writes retain CPA's last-write
+semantics; do not promise the console's revision-checked editing contract for those calls.
 These rules live in `management_plugin_host.go` and
 `internal/cpa/management/client_plugin_host.go`; they do not widen ordinary DTOs.
 
@@ -232,11 +249,14 @@ in [Updates](../operate/updates.md#console-updates), publication in [Releasing](
 
 ## State and request lifetimes
 
-One OMC replica owns each data directory. The normal SQLite pool serializes access;
-maintenance takes a write gate so ingestion waits instead of failing. Separate bounded
-read-only query and maintenance connections do not authorize a second application
-replica. Migrations run forward and back up the WAL-backed database consistently;
-audit events and price versions are append-only. See the [SQLite runbook](../ops/sqlite-operations.md).
+One OMC replica owns each data directory. The normal SQLite writer pool serializes writes;
+a bounded concurrent read-only SQLite WAL pool (`ReadSQL`, `mode=ro`, `query_only=1`) serves
+hot read-only queries (`usage_facts`, `usage_events`, `usage_trends`, `audit`, `quota`,
+`preferences`) in parallel without competing with ingestion writes, while maintenance takes
+the write gate so ingestion waits instead of failing. Separate bounded read-only query and
+maintenance connections do not authorize a second application replica. Migrations run forward
+and back up the WAL-backed database consistently; audit events and price versions are
+append-only. See the [SQLite runbook](../ops/sqlite-operations.md).
 
 Discovery binds resources by stable, family-scoped evidence, not list positions or
 key masks. Missing or rotated credentials must not rewrite historical attribution.
@@ -249,6 +269,20 @@ failed background flush attempts to reload CPA's authoritative state (marking th
 unready for lazy re-fetch if CPA is unreachable) and broadcasts a secret-scrubbed
 `sync_error` frame on `/api/events` while recording the deferred audit outcome.
 [CPA integration](../cpa-v8-compat.md) explains adoption and legacy-layout handling.
+
+High-frequency read endpoints (`healthz`, `plugins`, `overview`, `identity-directory`,
+unfiltered `auth-files`, `quota`, `routing/models`) share generation-invalidated singleflight
+short-TTL read caches (`internal/api/read_cache.go`), while `routing` projects directly from
+`StateCoordinator` memory (with `fresh=1` live reads), and filtered `auth-files` lookups
+(`?name=` / `?auth_index=`) as well as `logs/status` read CPA directly. For authenticated non-demo HTML navigations, the SPA handler
+(`internal/api/spa_bootstrap.go`) embeds a strictly secret-free bootstrap snapshot
+(`window.__OMCPA_BOOTSTRAP__`, consumed and deleted once before React mounts) alongside
+per-route `<link rel="modulepreload">` hints from `dist/assets/boot-manifest.json`; plaintext
+keys, OAuth tokens, and credential editors never enter bootstrap payloads, read caches, or the
+browser's `content-visibility: hidden` route slot pool (`HOT_ACTIVITY_ROUTES`), which freezes
+React Router's `UNSAFE_DataRouterStateContext`, `UNSAFE_LocationContext`, and
+`UNSAFE_RouteContext` on inactive slots so hidden views perform zero re-renders during
+intra-session navigation.
 
 [Quota auto-pause](../features/quota.md#auto-pause) evaluates account-level quota
 headers from committed usage events. Traffic without usable headers can trigger a

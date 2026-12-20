@@ -4,7 +4,6 @@ import { Button } from '@/shared/components/ui/button';
 import { useT } from '../../shared/i18n';
 import { ThunderboltOutlined } from '../../shared/components/icons';
 import { MetaLine } from '../../shared/components/common/MetaLine';
-import { Notice } from '../../shared/components/feedback';
 import type { ClaudeResetGrant, CodexResetCreditsInfo, PluginResetCardKind, PluginResetCards } from '../../shared/types/quota';
 import {
   formatCodexResetCreditExpiry,
@@ -38,10 +37,11 @@ export interface QuotaResetCardsProps {
 }
 
 /**
- * The resets a credential holds, read at the same flat card level as the quota windows above.
- * The drawer only shows them: each Codex credit is a quiet card with its expiry, and choosing
+ * The resets a credential holds, read in the same two tracks as the limits above.
+ * The drawer only shows them: each Codex credit stands with its expiry, and choosing
  * which one to spend waits for Reset quota, which opens the shared redemption dialog. Claude
- * grants remain read-only cards in the same grid rhythm.
+ * grants are read the same way. A read that failed since is a remark on the resets still
+ * counted; with none to show, it is one of the credential's notices instead.
  */
 export function QuotaResetCards({ credits, grants = [], pluginCards, grantsError, credentialLabel, nowMS, isDemo, isRedeeming = false, onRedeem }: QuotaResetCardsProps) {
   const t = useT();
@@ -49,17 +49,17 @@ export function QuotaResetCards({ credits, grants = [], pluginCards, grantsError
   const [isDialogOpen, setIsDialogOpen] = React.useState(false);
   const liveGrants = orderClaudeResetGrants(grants, nowMS);
   const hasCredits = (credits?.available_count ?? 0) > 0;
-  const creditsErrorText = formatResetReadError(credits?.error, t);
-  const grantsErrorText = formatResetReadError(grantsError, t);
   const pluginGroups = PLUGIN_CARD_KINDS.map((kind) => {
     const cards = (pluginCards?.cards ?? []).filter((card) => card.kind === kind.kind);
     // The plugin's own count wins when it reported one; otherwise the list is the count.
     const reported = kind.kind === 'week' ? pluginCards?.week_count : pluginCards?.five_hour_count;
     return { ...kind, cards, count: reported ?? cards.length };
   }).filter((group) => group.count > 0);
-  const showCodexSection = hasCredits || Boolean(creditsErrorText);
-  const showClaudeSection = liveGrants.length > 0 || Boolean(grantsErrorText);
-  if (!showCodexSection && !showClaudeSection && pluginGroups.length === 0) return null;
+  if (!hasCredits && liveGrants.length === 0 && pluginGroups.length === 0) return null;
+  const readError = (error: string | undefined) => {
+    const text = formatResetReadError(error, t);
+    return text && <span className={styles.detail} data-quota-reset-error="">{text}</span>;
+  };
   const creditRows = hasCredits && credits ? orderCodexResetCredits(credits.credits) : [];
   const { eligibleCount } = resolveSelectedCodexResetCredit(creditRows, null, nowMS);
   const hasApplicableNote = Boolean(
@@ -76,7 +76,7 @@ export function QuotaResetCards({ credits, grants = [], pluginCards, grantsError
   const until = (atMS: number) => formatTimeWithCountdown(atMS, nowMS, t);
   return (
     <>
-      {showCodexSection && (
+      {hasCredits && (
         <section className={styles.group} data-quota-reset="credits" aria-labelledby={creditsHeadingId}>
           <div className={styles['reset-bar']}>
             <div className={styles['reset-bar-info']}>
@@ -105,16 +105,14 @@ export function QuotaResetCards({ credits, grants = [], pluginCards, grantsError
               </Button>
             )}
           </div>
-          {creditsErrorText && (
-            <Notice tone="warning" description={creditsErrorText} data-testid="quota-reset-error-credits" />
-          )}
+          {readError(credits?.error)}
           {creditRows.length > 0 && (
             <div className={styles.grid} data-quota-reset-list="credits">
               {creditRows.map((credit, index) => {
                 const expiry = formatCodexResetCreditExpiry(credit, nowMS, t);
                 return (
                   <div
-                    className={cn(styles.card, styles['credit-card'])}
+                    className={cn(styles.limit, styles.credit)}
                     key={`${credit.id || 'credit'}-${index}`}
                     data-quota-reset-credit={credit.id || String(index)}
                   >
@@ -162,7 +160,7 @@ export function QuotaResetCards({ credits, grants = [], pluginCards, grantsError
                 const expiry = formatCodexResetCreditExpiry({ id: card.id, status: '', expires_at_ms: card.expires_at_ms }, nowMS, t);
                 return (
                   <div
-                    className={cn(styles.card, styles['credit-card'])}
+                    className={cn(styles.limit, styles.credit)}
                     key={`${card.id}-${index}`}
                     data-quota-reset-credit={card.id}
                   >
@@ -180,31 +178,27 @@ export function QuotaResetCards({ credits, grants = [], pluginCards, grantsError
           )}
         </section>
       ))}
-      {showClaudeSection && (
+      {liveGrants.length > 0 && (
         <section className={styles.group} data-quota-reset="grants" aria-label={t('quota.resets_title')}>
           <div className={styles['group-name']}>{t('quota.resets_title')}</div>
-          {grantsErrorText && (
-            <Notice tone="warning" description={grantsErrorText} data-testid="quota-reset-error-grants" />
-          )}
-          {liveGrants.length > 0 && (
-            <div className={styles.grid}>
-              {/* A grant is named by the provider's own label and nothing else: what it restores is the
-                  provider's entitlement to state, and a guess could promise a reset it does not give. */}
-              {liveGrants.map((grant) => (
-                <div className={styles.card} key={grant.id} data-quota-reset="grant" data-quota-reset-grant={grant.id}>
-                  <span className={styles.head}>
-                    <span className={styles['grant-name']} data-tip={grant.label} data-tip-overflow="">{grant.label || t('quota.reset_grant_untitled')}</span>
-                    <span className={styles.value}>
-                      <span className={styles['value-prefix']}>{t('quota.reset_available')}</span>
-                      <b>{grant.resets_left}</b>
-                      <span className={styles['value-prefix']}>/ {grant.resets_total}</span>
-                    </span>
+          {readError(grantsError)}
+          <div className={styles.grid}>
+            {/* A grant is named by the provider's own label and nothing else: what it restores is the
+                provider's entitlement to state, and a guess could promise a reset it does not give. */}
+            {liveGrants.map((grant) => (
+              <div className={styles.limit} key={grant.id} data-quota-reset="grant" data-quota-reset-grant={grant.id}>
+                <span className={styles.head}>
+                  <span className={styles['grant-name']} data-tip={grant.label} data-tip-overflow="">{grant.label || t('quota.reset_grant_untitled')}</span>
+                  <span className={styles.value}>
+                    <span className={styles['value-prefix']}>{t('quota.reset_available')}</span>
+                    <b>{grant.resets_left}</b>
+                    <span className={styles['value-prefix']}>/ {grant.resets_total}</span>
                   </span>
-                  {grant.ends_at_ms && <span className={styles.detail}>{t('quota.reset_grant_until', { when: until(grant.ends_at_ms) })}</span>}
-                </div>
-              ))}
-            </div>
-          )}
+                </span>
+                {grant.ends_at_ms && <span className={styles.detail}>{t('quota.reset_grant_until', { when: until(grant.ends_at_ms) })}</span>}
+              </div>
+            ))}
+          </div>
         </section>
       )}
     </>

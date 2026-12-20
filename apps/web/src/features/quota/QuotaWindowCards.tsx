@@ -4,7 +4,7 @@ import type { QuotaWindow } from '../../shared/types/quota';
 import { useTokenDisplayStyle } from '../../shared/types/tokenDisplayContext';
 import { compactQuotaCapacity } from './quotaCapacity';
 import { QuotaCapacityButton, type QuotaCapacityOwner } from './QuotaCapacityButton';
-import { isUnusedFullCodexFiveHourWindow, quotaRemainingPercent, quotaResetCountdown, quotaResetText } from './quotaFormat';
+import { isUnusedFullCodexFiveHourWindow, quotaRemainingPercent, quotaRemainingText, quotaResetCountdown, quotaResetText, quotaWindowDescription } from './quotaFormat';
 import { quotaRemainingStroke } from './quotaThresholds';
 import { quotaWindowGroupName } from './quotaWindowSelection';
 import { quotaDetailWindowFullName, quotaDetailWindowName } from '../oauth/credentialSections';
@@ -20,8 +20,8 @@ export interface QuotaWindowCardsProps {
 }
 
 /**
- * A credential's limits, one card each. Cards of one model group share a heading, so the group is
- * read once and every card names only its period. Native remaining shares and reset times
+ * A credential's limits, two to a line. Limits of one model group share a heading, so the group is
+ * read once and every limit names only its period. Native remaining shares and reset times
  * lead; recorded consumption and model-conditioned forecasts live in the details.
  */
 export function QuotaWindowCards({ windows, nowMS, owner, provider, observedAtMS }: QuotaWindowCardsProps) {
@@ -66,6 +66,7 @@ function QuotaWindowCard({ window, siblings, name, nowMS, owner, provider, obser
   const reset = isUnusedWindow ? t('quota.duration_hours', { n: 5 }) : quotaResetCountdown(window, nowMS, t);
   const resetTitle = window.reset_accuracy && window.reset_accuracy !== 'exact' ? t('quota.reset_estimated_hint') : quotaResetText(window, nowMS, t);
   const forecastLabel = owner ? compactQuotaCapacity(window, tokenStyle, t) : null;
+  const description = quotaWindowDescription(window, t);
   // Consumption details stay available on the card while usage is accumulating.
   const hasDetails = Boolean(owner && (forecastLabel || window.usage || window.capacity_unavailable));
   const content = (
@@ -73,12 +74,14 @@ function QuotaWindowCard({ window, siblings, name, nowMS, owner, provider, obser
       <span className={styles.head}>
         <span className={styles.name} data-tip={quotaDetailWindowFullName(window, t, siblings)} data-tip-overflow="">{name}</span>
         <span className={styles.value}>
-          <span className={styles['value-prefix']}>{t('omc.quota_remaining_prefix')}</span>
-          <b style={remaining != null && remaining < 70 ? { color: stroke } : undefined}>{remaining == null ? '--' : `${remaining}%`}</b>
+          {!window.unlimited && <span className={styles['value-prefix']}>{t('omc.quota_remaining_prefix')}</span>}
+          <b style={!window.unlimited && remaining != null && remaining < 70 ? { color: stroke } : undefined}>
+            {window.unlimited ? t('quota.credits_unlimited') : quotaRemainingText(window)}
+          </b>
         </span>
       </span>
-      <Meter value={remaining ?? 0} color={stroke} label={remaining == null ? undefined : name} />
-      {window.description && <span className={styles.description} data-tip={window.description} data-tip-overflow="">{window.description}</span>}
+      {!window.unlimited && <Meter value={remaining ?? 0} color={stroke} label={remaining == null ? undefined : name} />}
+      {description && <span className={styles.description} data-tip={description} data-tip-overflow="">{description}</span>}
       <span className={styles.foot}>
         <span className={styles.estimate}>
           {forecastLabel}
@@ -89,10 +92,10 @@ function QuotaWindowCard({ window, siblings, name, nowMS, owner, provider, obser
   );
   if (hasDetails && owner) {
     return (
-      <QuotaCapacityButton className={styles.card} owner={owner} window={window} windows={siblings}>
+      <QuotaCapacityButton className={styles.limit} owner={owner} window={window} windows={siblings}>
         {content}
       </QuotaCapacityButton>
     );
   }
-  return <div className={styles.card}>{content}</div>;
+  return <div className={styles.limit}>{content}</div>;
 }

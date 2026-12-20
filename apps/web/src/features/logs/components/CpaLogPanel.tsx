@@ -17,16 +17,18 @@ import {
   PauseCircleOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
-  WrapTextOutlined,
 } from '../../../shared/components/icons';
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import dayjs from '../../../shared/utils/time';
 import type { ColumnsType } from '@/shared/components/common/DataTable';
 import { api, apiErrorCode, ApiError, describeError } from '../../../shared/api/client';
+import { QUERY_KEYS } from '../../../shared/api/queryKeys';
 import { useT } from '../../../shared/i18n';
 import { useLogTail } from '../../../shared/hooks/useLogTail';
+import { useIsRouteActive } from '../../../shared/performance/routeContract';
 import { usePreference } from '../../../shared/hooks/usePreference';
 import { useIsPhoneViewport } from '../../../shared/hooks/useIsPhoneViewport';
+import { PhoneRow } from '../../../shared/components/common/PhoneRow';
 import { RefreshButton } from '../../../shared/components/common/RefreshButton';
 import { ResponsiveList } from '../../../shared/components/common/ResponsiveList';
 import { saveBlob } from '../../../shared/utils/download';
@@ -52,7 +54,7 @@ import {
   type LogViewerTarget,
 } from '../../../shared/types/logs';
 import { LogFileViewer } from './LogFileViewer';
-import { LogList } from './LogList';
+import { LogList, LogWrapButton } from './LogList';
 import styles from './Logs.module.css';
 import { useToast } from '../../../shared/components/feedback';
 import { LoadFailure, Notice } from '../../../shared/components/feedback';
@@ -96,20 +98,21 @@ const STATUS_CLASS_LABELS: Record<LogStatusClass, string> = {
  */
 const CpaLogLine: React.FC<{
   parts: LogLineParts;
-  isOpen: boolean;
   /** Absent where a request log may not be read at all; the id is then plain text. */
   onViewRequest?: (requestId: string) => void;
-}> = ({ parts, isOpen, onViewRequest }) => {
+}> = ({ parts, onViewRequest }) => {
   useTimeZone();
   const t = useT();
   const tone = statusTone(parts.status);
   const requestId = parts.requestId;
   return (
     <>
-      <div className="log-line">
-        <span className="log-time">{parts.timestamp ? formatGatewayTimestamp(parts.timestamp) : ''}</span>
+      <div className="log-header">
+        {parts.timestamp && <span className="log-time">{formatGatewayTimestamp(parts.timestamp)}</span>}
+        {parts.level && <span className={`log-level is-${parts.level}`}>{parts.level}</span>}
+      </div>{' '}
+      <div className="log-content">
         {requestId && (onViewRequest && isViewableRequestId(requestId) ? (
-          // The row itself toggles its raw text, so the id keeps its own click and keys.
           <button
             type="button"
             className="log-req is-link"
@@ -119,21 +122,19 @@ const CpaLogLine: React.FC<{
               event.stopPropagation();
               onViewRequest(requestId);
             }}
-            onKeyDown={(event) => event.stopPropagation()}
           >
             {requestId}
           </button>
-        ) : <span className="log-req">{requestId}</span>)}
-        {parts.level && <span className={`log-level is-${parts.level}`}>{parts.level}</span>}
+        ) : <span className="log-req">{requestId}</span>)}{' '}
         {parts.status !== undefined && (
           <span className={`log-status${tone ? ` is-${tone}` : ''}`}>{parts.status}</span>
-        )}
-        {parts.method && <span className="log-method">{parts.method}</span>}
-        {parts.path && <span className="log-path">{parts.path}</span>}
-        {parts.latency && <span className="log-latency">{parts.latency}</span>}
+        )}{' '}
+        {parts.latency && <span className="log-latency">{parts.latency}</span>}{' '}
+        {parts.ip && <span className="log-ip">{parts.ip}</span>}{' '}
+        {parts.method && <span className="log-method">{parts.method}&nbsp;</span>}
+        {parts.path && <span className="log-path">{parts.path}</span>}{' '}
         {parts.message && <span className="log-msg">{parts.message}</span>}
       </div>
-      {isOpen && <pre className="log-raw">{parts.raw}</pre>}
     </>
   );
 };
@@ -210,8 +211,6 @@ const ErrorLogFiles: React.FC<{ onView: (file: ErrorLogFile) => void }> = ({ onV
     },
   ];
 
-  // Below 640px one file per row: the file name is the headline, the size and the
-  // modified time are labelled fields, and the download control gets its own line.
   return (
     <ResponsiveList
       columns={columns}
@@ -219,7 +218,19 @@ const ErrorLogFiles: React.FC<{ onView: (file: ErrorLogFile) => void }> = ({ onV
       rowKey="name"
       isLoading={false}
       emptyText={t('logs.errors_empty')}
-      phone={{ identity: 'name', actions: ['actions'] }}
+      phone={{
+        render: (file, cell) => (
+          <PhoneRow
+            identity={<span className={styles['file-name']}>{file.name}</span>}
+            summary={(
+              <div className={styles['file-summary']}>
+                <MetaLine>{cell('size')}{cell('modified')}</MetaLine>
+                {cell('actions')}
+              </div>
+            )}
+          />
+        ),
+      }}
       tableProps={{ size: 'sm' }}
     />
   );
@@ -244,7 +255,7 @@ export const CpaLogPanel: React.FC = () => {
   );
 
   const status = useQuery({
-    queryKey: ['logs-status'],
+    queryKey: QUERY_KEYS.logsStatus,
     queryFn: api.getLogsStatus,
     meta: { silent: true },
     staleTime: 30000,
@@ -276,7 +287,15 @@ export const CpaLogPanel: React.FC = () => {
   // level - and a count on the button says when something out of sight is narrowing the list.
   const [isFiltersOpen, setIsFiltersOpen] = React.useState(false);
   const activeFilterCount = (filters.statusClass === 'all' ? 0 : 1) + (filters.methods.length > 0 ? 1 : 0) + (filters.paths.length > 0 ? 1 : 0);
+  const isRouteActive = useIsRouteActive();
   const [isFullscreen, setIsFullscreen] = React.useState(false);
+  React.useEffect(() => {
+    if (!isRouteActive) {
+      setIsFullscreen(false);
+      setViewerTarget(null);
+    }
+  }, [isRouteActive]);
+  const isFullscreenActive = isFullscreen && isRouteActive;
   const panelRef = React.useRef<HTMLElement>(null);
   // The panel renders into a host element that is moved between its place in the page and
   // the document body. A routed page sits inside a transformed container, which would
@@ -285,11 +304,11 @@ export const CpaLogPanel: React.FC = () => {
   const [panelHost] = React.useState(() => document.createElement('div'));
   const slotRef = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
-    (isFullscreen ? document.body : slotRef.current)?.appendChild(panelHost);
+    (isFullscreenActive ? document.body : slotRef.current)?.appendChild(panelHost);
     return () => panelHost.remove();
-  }, [isFullscreen, panelHost]);
+  }, [isFullscreenActive, panelHost]);
   React.useEffect(() => {
-    if (!isFullscreen) return undefined;
+    if (!isFullscreenActive) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
       const hasOpenOverlay = document.querySelector(OPEN_OVERLAY_SELECTOR) !== null;
       if (shouldExitLogFullscreen(event.key, event.defaultPrevented, hasOpenOverlay)) setIsFullscreen(false);
@@ -299,7 +318,7 @@ export const CpaLogPanel: React.FC = () => {
     // the reader is looking at rather than on the navigation underneath.
     if (!panelRef.current?.contains(document.activeElement)) panelRef.current?.focus();
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isFullscreen]);
+  }, [isFullscreenActive]);
 
   const truncate = useMutation({
     mutationFn: api.clearLogs,
@@ -370,12 +389,12 @@ export const CpaLogPanel: React.FC = () => {
   const isTail = tab === 'tail';
 
   return (
-    <div ref={slotRef}>
+    <div ref={slotRef} className={styles['panel-host']}>
       {createPortal((
         <section
           ref={panelRef}
           tabIndex={-1}
-          className={`${styles.panel}${isFullscreen ? ` ${styles['panel-fullscreen']}` : ''}`}
+          className={`${styles.panel}${isFullscreenActive ? ` ${styles['panel-fullscreen']}` : ''}`}
         >
           <Toolbar variant="ruled" className="logs-toolbar">
             {isTail && (
@@ -434,21 +453,13 @@ export const CpaLogPanel: React.FC = () => {
                   </Tooltip>
                 )}
                 {isTail && (
-                  <Tooltip title={t('logs.wrap')}>
-                    <Button
-                      icon={<WrapTextOutlined />}
-                      variant={isWrapped ? 'active' : 'secondary'}
-                      aria-pressed={isWrapped}
-                      aria-label={t('logs.wrap')}
-                      onClick={() => patchFilters({ wrapLines: !isWrapped })}
-                    />
-                  </Tooltip>
+                  <LogWrapButton isWrapped={isWrapped} onClick={() => patchFilters({ wrapLines: !isWrapped })} />
                 )}
-                <Tooltip title={isFullscreen ? t('logs.fullscreen_exit') : t('logs.fullscreen')}>
+                <Tooltip title={isFullscreenActive ? t('logs.fullscreen_exit') : t('logs.fullscreen')}>
                   <Button
-                    icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-                    aria-pressed={isFullscreen}
-                    aria-label={isFullscreen ? t('logs.fullscreen_exit') : t('logs.fullscreen')}
+                    icon={isFullscreenActive ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                    aria-pressed={isFullscreenActive}
+                    aria-label={isFullscreenActive ? t('logs.fullscreen_exit') : t('logs.fullscreen')}
                     onClick={() => setIsFullscreen(!isFullscreen)}
                   />
                 </Tooltip>
@@ -571,7 +582,9 @@ export const CpaLogPanel: React.FC = () => {
                         isLoading={isLoading}
                         isWrapped={isWrapped}
                         emptyText={parsed.length > 0 ? t('logs.filter_empty') : t('logs.tail_empty')}
-                        renderItem={(parts, isOpen) => <CpaLogLine parts={parts} isOpen={isOpen} onViewRequest={viewRequest} />}
+                        renderItem={(parts) => <CpaLogLine parts={parts} onViewRequest={viewRequest} />}
+                        formatDetail={(parts) => parts.raw}
+                        copyLabel={t('logs.copy_line')}
                       />
                     )}
                   </div>
@@ -586,7 +599,9 @@ export const CpaLogPanel: React.FC = () => {
           />
         </section>
       ), panelHost)}
-      <LogFileViewer target={viewerTarget} onClose={() => setViewerTarget(null)} />
+      {isRouteActive && (
+        <LogFileViewer target={viewerTarget} onClose={() => setViewerTarget(null)} />
+      )}
     </div>
   );
 };

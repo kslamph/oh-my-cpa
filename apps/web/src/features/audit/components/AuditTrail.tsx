@@ -1,12 +1,13 @@
 import { translateOr } from '../../../shared/i18n/catalog';
-import { FilterDisclosure } from '../../../shared/components/common/FilterDisclosure';
+import { ClearFiltersButton, FilterDisclosure } from '../../../shared/components/common/FilterDisclosure';
 import { useTimeZone } from '../../../shared/utils/TimeZoneProvider';
 import React from 'react';
 import { Select } from '@/shared/components/ui/select';
 import { Button } from '@/shared/components/ui/button';
 import { Segmented } from '@/shared/components/ui/segmented';
 import type { ColumnsType } from '@/shared/components/common/DataTable';
-import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsRouteActive } from '../../../shared/performance/routeContract';
 import dayjs from '../../../shared/utils/time';
 import { cn } from '@/shared/lib/utils';
 import {
@@ -164,12 +165,29 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({ title, filters, onFilter
   const timeZone = useTimeZone();
   const t = useT();
   const toast = useToast();
+  const queryClient = useQueryClient();
+  const isRouteActive = useIsRouteActive();
   const isPhone = useIsPhoneViewport();
   const [searchDraft, setSearchDraft] = React.useState(filters.search);
   const [isExporting, setIsExporting] = React.useState(false);
   const [openId, setOpenId] = React.useState<number>();
   const filtersRef = React.useRef(filters);
-  filtersRef.current = filters;
+  const wasRouteActiveRef = React.useRef(isRouteActive);
+  React.useEffect(() => {
+    filtersRef.current = filters;
+  }, [filters]);
+  React.useEffect(() => {
+    const didReactivate = isRouteActive && !wasRouteActiveRef.current;
+    wasRouteActiveRef.current = isRouteActive;
+    if (!isRouteActive) {
+      setOpenId(undefined);
+      return;
+    }
+    if (didReactivate) {
+      void queryClient.invalidateQueries({ queryKey: ['audit-events'] });
+      void queryClient.invalidateQueries({ queryKey: ['audit-summary'] });
+    }
+  }, [isRouteActive, queryClient]);
 
   // A search set from outside the box (an entry's "only this target", Back) replaces the draft.
   React.useEffect(() => {
@@ -327,27 +345,23 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({ title, filters, onFilter
     },
   ];
 
+  const exportButton = (
+    <ToolButton
+      icon={<DownloadOutlined />}
+      label={t('audit.export')}
+      tooltip={t('audit.export_hint')}
+      loading={isExporting}
+      onClick={() => void onExport()}
+    />
+  );
+  const clearFilters = () => {
+    setSearchDraft('');
+    update({ categories: [], outcome: 'all', search: '', range: 'all' });
+  };
+
   return (
     <>
-      <PageHeader
-        title={title}
-        mobileActions={(
-          <>
-            <Button icon={<DownloadOutlined />} loading={isExporting} onClick={() => void onExport()}>{t('audit.export')}</Button>
-          </>
-        )}
-        actions={(
-          <>
-            <ToolButton
-              icon={<DownloadOutlined />}
-              label={t('audit.export')}
-              tooltip={t('audit.export_hint')}
-              loading={isExporting}
-              onClick={() => void onExport()}
-            />
-          </>
-        )}
-      />
+      <PageHeader title={title} actions={!isPhone && exportButton} />
 
       <StatTiles
         className={styles['audit-stats']}
@@ -371,10 +385,15 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({ title, filters, onFilter
           value={searchDraft}
           onChange={setSearchDraft}
         />
-        <FilterDisclosure activeLabel={[
-          category ? translateOr(t, `audit.cat.${category}`, category) : '',
-          filters.range !== 'all' ? t(`audit.range_${filters.range}`) : '',
-        ]}>
+        <FilterDisclosure
+          activeLabel={[
+            category ? translateOr(t, `audit.cat.${category}`, category) : '',
+            filters.range !== 'all' ? t(`audit.range_${filters.range}`) : '',
+          ]}
+          clear={isFiltered && (
+            <ClearFiltersButton className={styles['clear-filters']} label={t('audit.clear_filters')} onClick={clearFilters} />
+          )}
+        >
           <Select
             className={styles['audit-category']}
             value={category ?? 'all'}
@@ -398,7 +417,6 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({ title, filters, onFilter
               same choice as a select sharing that row. */}
           {isPhone ? (
             <Select
-              className={styles['audit-range']}
               value={filters.range}
               aria-label={t('audit.range_label')}
               options={RANGES.map((range) => ({ value: range, label: t(range === 'all' ? 'audit.range_all_time' : `audit.range_${range}`) }))}
@@ -412,12 +430,8 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({ title, filters, onFilter
               onChange={(value) => update({ range: value as AuditRange })}
             />
           )}
-          {isFiltered && (
-            <Button variant="link" className={styles['clear-filters']} onClick={() => update({ categories: [], outcome: 'all', search: '', range: 'all' })}>
-              {t('audit.clear_filters')}
-            </Button>
-          )}
         </FilterDisclosure>
+        {isPhone && exportButton}
       </Toolbar>
 
       {isBlocked && (
@@ -495,7 +509,7 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({ title, filters, onFilter
       )}
 
       <AuditEventDrawer
-        event={openEvent}
+        event={isRouteActive ? openEvent : undefined}
         newer={openIndex > 0 ? events[openIndex - 1] : undefined}
         older={openIndex >= 0 && openIndex < events.length - 1 ? events[openIndex + 1] : undefined}
         onNavigate={navigateDetail}

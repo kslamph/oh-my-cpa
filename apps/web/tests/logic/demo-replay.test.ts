@@ -28,6 +28,8 @@ import {
 import { readDemoConversation, resetDemoConversation, writeDemoQuestion } from '../../src/features/demo/session.ts';
 import { applyEvent } from '../../src/features/playground/state.ts';
 import type { ChatRequest, StreamEvent, Turn } from '../../src/features/playground/state.ts';
+import { canonicalDisplayProviderKey } from '../../src/shared/types/credentialIdentity.ts';
+import type { ManagementAuthFilesResponse } from '../../src/shared/types/managementAuthFile.ts';
 
 const instant = async () => {};
 const QUESTION = agentRecording.turn.user;
@@ -251,6 +253,7 @@ test('demo sandbox isolates provider, api key, routing, and reset state', async 
         max_retry_interval: 10,
         disable_cooling: false,
         transient_error_cooldown_seconds: 60,
+        cooldown_status_code: 0,
       },
       tiers: [
         {
@@ -477,6 +480,27 @@ test('demo sandbox isolates provider, api key, routing, and reset state', async 
   const authListRes = await interceptDemoRequest('/management/auth-files', { method: 'GET' }, fetchBaseline);
   const authListText = await authListRes!.text();
   assert.ok(!authListText.includes('demo-test-tok') && !authListText.includes('demo-test-pk-body'));
+  const { files } = JSON.parse(authListText) as ManagementAuthFilesResponse;
+  const connected = files.find((file) => file.name.startsWith('codex-sandbox-'));
+  assert.ok(connected);
+  assert.equal(canonicalDisplayProviderKey(connected), 'codex');
+
+  baselineFixtures['/management/auth-files/safe-fields'] = {
+    name: 'antigravity-studio.json', priority: 10, header_names: ['X-Keep', 'X-Remove'],
+  };
+  const headerRes = await interceptDemoRequest(
+    '/management/auth-files/fields',
+    { method: 'PATCH', body: JSON.stringify({
+      name: 'antigravity-studio.json', headers: { 'X-Remove': '', 'X-Route': 'private-route' },
+      proxy_url: 'socks5h://demo:private-pass@proxy.example.test:1080?token=private-query',
+    }) },
+    fetchBaseline,
+  );
+  const headerReadback = await headerRes!.json() as { fields: { priority: number; header_names: string[]; proxy_url: string } };
+  assert.deepEqual(headerReadback.fields.header_names, ['X-Keep', 'X-Route']);
+  assert.equal(headerReadback.fields.priority, 10);
+  assert.equal(headerReadback.fields.proxy_url, 'socks5h://%5Bredacted%5D@proxy.example.test:1080');
+  assert.ok(!JSON.stringify(headerReadback).includes('private-route'));
 
   // Database backup automation strips passphrases/options and export job has kind=export & state=ready
   const autoSaveRes = await interceptDemoRequest(
@@ -525,8 +549,13 @@ test('demo sandbox isolates provider, api key, routing, and reset state', async 
   assert.ok(audit.events.some((e) => e.action === 'oauth.recover_sandbox'));
   assert.ok(countDemoSandboxChanges() >= 2);
 
-    // Reset restores baseline cleanly
+    const pendingSave = interceptDemoRequest(
+      '/management/auth-files/fields',
+      { method: 'PATCH', body: JSON.stringify({ name: 'antigravity-studio.json', priority: 3 }) },
+      fetchBaseline,
+    );
     resetDemoSandbox();
+    assert.equal((await pendingSave)?.status, 409);
     assert.equal(countDemoSandboxChanges(), 0);
     const keysResetRes = await interceptDemoRequest('/management/api-keys?include_keys=true', { method: 'GET' }, fetchBaseline);
     const keysReset = (await keysResetRes!.json()) as { keys: Array<{ key: string }> };
@@ -1082,5 +1111,174 @@ describe('sandbox verify cooldown behavior', () => {
       codex?.key_entries?.map((k) => k.disable_image_generation),
       ['chat', 'inherit'],
     );
+  });
+
+  test('sandbox SIWC field PATCH keeps use_siwc false across subsequent safe-fields and list reads', async () => {
+    resetDemoSandbox();
+    const codexName = 'codex-siwc-demo.json';
+    const baseFetch = async (urlPath: string): Promise<Response> => {
+      if (urlPath.startsWith('/management/auth-files/safe-fields')) {
+        return new Response(JSON.stringify({ name: codexName, use_siwc: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (urlPath.startsWith('/management/auth-files')) {
+        return new Response(JSON.stringify({
+          total: 1,
+          files: [{ name: codexName, auth_index: 'idx-siwc', type: 'codex', provider: 'codex', use_siwc: false }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const bindRes = await interceptDemoRequest(
+      '/management/oauth/siwc/bind',
+      { method: 'POST', body: JSON.stringify({ name: codexName, auth_index: 'idx-siwc' }) },
+      baseFetch,
+    );
+    const { state: bindState } = (await bindRes!.json()) as { state: string };
+    await interceptDemoRequest(
+      `/management/oauth/siwc/callback?state=${encodeURIComponent(bindState)}`,
+      { method: 'POST', body: JSON.stringify({ callback_url: 'http://127.0.0.1:1455/callback?code=ok&client_id=c' }) },
+      baseFetch,
+    );
+
+    const patchRes = await interceptDemoRequest(
+      '/management/auth-files/fields',
+      { method: 'PATCH', body: JSON.stringify({ name: codexName, auth_index: 'idx-siwc', use_siwc: false }) },
+      baseFetch,
+    );
+    assert.equal(patchRes?.status, 200);
+
+    const safeRes = await interceptDemoRequest(`/management/auth-files/safe-fields?name=${codexName}`, { method: 'GET' }, baseFetch);
+    const safeFields = (await safeRes!.json()) as { use_siwc?: boolean };
+    assert.equal(safeFields.use_siwc, false);
+
+    const listRes = await interceptDemoRequest('/management/auth-files', { method: 'GET' }, baseFetch);
+    const listed = (await listRes!.json()) as { files: Array<{ name: string; use_siwc?: boolean }> };
+    assert.equal(listed.files.find((f) => f.name === codexName)?.use_siwc, false);
+
+    // Rebinding re-enables SIWC; a subsequent note-only PATCH must not replay the earlier false.
+    const rebindRes = await interceptDemoRequest(
+      '/management/oauth/siwc/bind',
+      { method: 'POST', body: JSON.stringify({ name: codexName, auth_index: 'idx-siwc' }) },
+      baseFetch,
+    );
+    const { state: rebindState } = (await rebindRes!.json()) as { state: string };
+    await interceptDemoRequest(
+      `/management/oauth/siwc/callback?state=${encodeURIComponent(rebindState)}`,
+      { method: 'POST', body: JSON.stringify({ callback_url: 'http://127.0.0.1:1455/callback?code=ok2&client_id=c' }) },
+      baseFetch,
+    );
+    const notePatchRes = await interceptDemoRequest(
+      '/management/auth-files/fields',
+      { method: 'PATCH', body: JSON.stringify({ name: codexName, auth_index: 'idx-siwc', note: 'keep siwc' }) },
+      baseFetch,
+    );
+    assert.equal(notePatchRes?.status, 200);
+    const notePatchBody = (await notePatchRes!.json()) as { fields?: { use_siwc?: boolean; note?: string } };
+    assert.equal(notePatchBody.fields?.use_siwc, true);
+    assert.equal(notePatchBody.fields?.note, 'keep siwc');
+    const safeAfterNoteRes = await interceptDemoRequest(`/management/auth-files/safe-fields?name=${codexName}`, { method: 'GET' }, baseFetch);
+    const safeAfterNote = (await safeAfterNoteRes!.json()) as { use_siwc?: boolean; note?: string };
+    assert.equal(safeAfterNote.use_siwc, true);
+    assert.equal(safeAfterNote.note, 'keep siwc');
+    const listAfterNoteRes = await interceptDemoRequest('/management/auth-files', { method: 'GET' }, baseFetch);
+    const listAfterNote = (await listAfterNoteRes!.json()) as { files: Array<{ name: string; use_siwc?: boolean }> };
+    assert.equal(listAfterNote.files.find((f) => f.name === codexName)?.use_siwc, true);
+  });
+
+  test('demo sandbox synchronizes routing.cooldown.status-code bidirectionally between Config and Routing', async () => {
+    resetDemoSandbox();
+
+    const baseFetch = async (urlPath: string) => {
+      if (urlPath === '/management/routing') {
+        return new Response(JSON.stringify({
+          revision: 'rev-1',
+          settings: {
+            strategy: 'round-robin',
+            session_affinity: false,
+            session_affinity_ttl: '',
+            request_retry: 0,
+            max_retry_credentials: 0,
+            max_retry_interval: 0,
+            disable_cooling: false,
+            transient_error_cooldown_seconds: 0,
+            cooldown_status_code: 0,
+            force_model_prefix: false,
+          },
+          members: [],
+          partial: [],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (urlPath === '/management/config') {
+        return new Response(JSON.stringify({
+          scalars: {},
+          supported_keys: [],
+          revision: 'cfg-1',
+          safe_yaml: 'server:\n  port: 8317\n',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (urlPath === '/management/config/source') {
+        return new Response(JSON.stringify({
+          yaml: 'server:\n  port: 8317\n',
+          revision: 'cfg-1',
+          size_bytes: 20,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (urlPath === '/management/config/backups') {
+        return new Response(JSON.stringify({ backups: [], settings: { retention: 10 } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ providers: [], total: 0, files: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    // 1. Routing PATCH writes 529 and reflects in both Routing and Config YAML.
+    const routePatch = await interceptDemoRequest(
+      '/management/routing',
+      { method: 'PATCH', body: JSON.stringify({ revision: 'rev-1', settings: { cooldown_status_code: 529 } }) },
+      baseFetch,
+    );
+    assert.equal(routePatch?.status, 200);
+    const cfgAfterRoute = (await (await interceptDemoRequest('/management/config', { method: 'GET' }, baseFetch))!.json()) as { safe_yaml: string };
+    assert.ok(cfgAfterRoute.safe_yaml.includes('status-code: 529'));
+
+    // 2. Config PATCH updates to 503 and overrides the earlier Routing write.
+    const cfgPatch503 = await interceptDemoRequest(
+      '/management/config',
+      { method: 'PATCH', body: JSON.stringify({ changes: [{ path: ['routing', 'cooldown', 'status-code'], value: 503 }] }) },
+      baseFetch,
+    );
+    assert.equal(cfgPatch503?.status, 200);
+    const boardAfter503 = (await (await interceptDemoRequest('/management/routing', { method: 'GET' }, baseFetch))!.json()) as {
+      settings: { cooldown_status_code: number };
+    };
+    assert.equal(boardAfter503.settings.cooldown_status_code, 503);
+
+    // 3. Config PATCH removing the key resets Routing back to 0 (default 429).
+    const cfgRemove = await interceptDemoRequest(
+      '/management/config',
+      { method: 'PATCH', body: JSON.stringify({ changes: [{ path: ['routing', 'cooldown', 'status-code'], remove: true }] }) },
+      baseFetch,
+    );
+    assert.equal(cfgRemove?.status, 200);
+    const boardAfterRemove = (await (await interceptDemoRequest('/management/routing', { method: 'GET' }, baseFetch))!.json()) as {
+      settings: { cooldown_status_code: number };
+    };
+    assert.equal(boardAfterRemove.settings.cooldown_status_code, 0);
+
+    // 4. Out-of-range Routing PATCH is rejected with 400 invalid_parameters.
+    const badRoutePatch = await interceptDemoRequest(
+      '/management/routing',
+      { method: 'PATCH', body: JSON.stringify({ revision: 'rev-1', settings: { cooldown_status_code: 200 } }) },
+      baseFetch,
+    );
+    assert.equal(badRoutePatch?.status, 400);
   });
 });

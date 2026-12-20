@@ -32,6 +32,7 @@ export type RouteLoadingBody =
   | 'fleet'
   | 'routing'
   | 'table'
+  | 'requests'
   | 'logs'
   | 'workbench'
   | 'settings'
@@ -767,16 +768,21 @@ export function RoutingSkeleton({
   );
 }
 
-/** Usage Events & Pricing (`/usage/events`, `/pricing`): head + toolbar + framed table / phone list. */
+/**
+ * Usage Events & Pricing (`/usage/events`, `/pricing`): head + toolbar + framed table / phone list.
+ * The request list stands on the wide measure, so its frame does too.
+ */
 export function TableSkeleton({
   hasHeader = true,
+  isWide = false,
   isImmediate = false,
 }: {
   hasHeader?: boolean;
+  isWide?: boolean;
   isImmediate?: boolean;
 }) {
   return (
-    <div className={cn(hasHeader && 'terminal-page')}>
+    <div className={cn(hasHeader && 'terminal-page', hasHeader && isWide && 'is-wide')}>
       <LoadingRegion isImmediate={isImmediate} className="placeholder-stack">
         {hasHeader && (
           <PageHeadPlaceholder
@@ -873,7 +879,7 @@ export function WorkbenchSkeleton({
 /** OMC Settings (`/omc-settings`): open caption headings above hairline-divided settings cards. */
 export function SettingsSkeleton({ isImmediate = false }: { isImmediate?: boolean }) {
   return (
-    <div className="terminal-page omc-settings-page">
+    <div className="terminal-page is-form omc-settings-page">
       <LoadingRegion isImmediate={isImmediate} className="placeholder-stack">
         <PageHeadPlaceholder titleWidth={136} />
         {SETTING_PANEL_ROWS.map((rows, groupIdx) => (
@@ -1109,6 +1115,7 @@ export const PAGE_SKELETON_REGISTRY: Record<RouteLoadingBody, React.FC<{ isImmed
   fleet: ({ isImmediate }) => <FleetSkeleton isImmediate={isImmediate} />,
   routing: ({ isImmediate }) => <RoutingSkeleton isImmediate={isImmediate} />,
   table: ({ isImmediate }) => <TableSkeleton isImmediate={isImmediate} />,
+  requests: ({ isImmediate }) => <TableSkeleton isWide isImmediate={isImmediate} />,
   logs: ({ isImmediate }) => <LogsSkeleton isImmediate={isImmediate} />,
   workbench: ({ isImmediate }) => <WorkbenchSkeleton isImmediate={isImmediate} />,
   settings: ({ isImmediate }) => <SettingsSkeleton isImmediate={isImmediate} />,

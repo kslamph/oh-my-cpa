@@ -1,4 +1,4 @@
-/** Shapes and pure helpers for the CPA log tail. */
+/** Shapes and pure helpers for the gateway and service logs. */
 
 export interface LogLineParts {
   /** The line exactly as CPA sent it. */
@@ -49,9 +49,19 @@ const LEVEL_WORDS: Record<string, LogLevel> = {
 export const LOG_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
 export type LogMethod = (typeof LOG_METHODS)[number];
 const HTTP_METHODS: readonly string[] = LOG_METHODS;
-const LATENCY = /^[\d.]+\s*(?:µs|us|ms|s|m)$/;
+const LATENCY = /^(?:\d+(?:\.\d+)?\s*(?:ns|µs|us|ms|s|m|h))+$/;
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const IPV6_CHARS = /^[0-9a-fA-F:.]+$/;
 const EMPTY_REQUEST_ID = /^-+$/;
+
+function isIPv6(segment: string): boolean {
+  if (!segment.includes(':') || !IPV6_CHARS.test(segment)) return false;
+  try {
+    return Boolean(new URL(`http://[${segment}]`));
+  } catch {
+    return false;
+  }
+}
 
 function levelOf(value: string | undefined): LogLevel | undefined {
   return value ? LEVEL_WORDS[value.trim().toLowerCase()] : undefined;
@@ -94,11 +104,11 @@ export function parseLogLine(raw: string): LogLineParts {
       parts.status = Number.parseInt(segment, 10);
       continue;
     }
-    if (LATENCY.test(segment)) {
+    if (parts.latency === undefined && LATENCY.test(segment)) {
       parts.latency = segment.replace(/\s+/g, '');
       continue;
     }
-    if (IPV4.test(segment)) {
+    if (parts.ip === undefined && (IPV4.test(segment) || isIPv6(segment))) {
       parts.ip = segment;
       continue;
     }
@@ -415,3 +425,21 @@ export interface ServiceLogPage {
 }
 
 export const SERVICE_LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
+
+export const SERVICE_LOG_FILTERS_PREFERENCE = 'service_log_filters';
+
+export interface ServiceLogFilters {
+  levels: ServiceLogRecord['level'][];
+  wrapLines?: boolean;
+}
+
+export const DEFAULT_SERVICE_LOG_FILTERS: ServiceLogFilters = { levels: [] };
+
+export function parseServiceLogFilters(raw: unknown): ServiceLogFilters | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const { levels, wrapLines } = raw as Record<string, unknown>;
+  return {
+    levels: Array.isArray(levels) ? SERVICE_LOG_LEVELS.filter((level) => levels.includes(level)) : [],
+    ...(typeof wrapLines === 'boolean' ? { wrapLines } : {}),
+  };
+}

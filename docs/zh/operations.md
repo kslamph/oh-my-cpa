@@ -17,7 +17,7 @@
 - **主密钥不可丢失**：`OMCPA_MASTER_KEY` 用于加解密数据库敏感凭据与载荷。
 - **内嵌框架策略**：文档响应声明 `frame-src 'self' blob:` 以同源承载插件页面，反代切勿放宽为允许任意外部域嵌入。
 - **网络安全与反代**：CPA 应处于私网或回环网络内；公网暴露控制台必须配置 HTTPS，且仅将真实直连代理节点列入 `OMCPA_TRUSTED_PROXY_CIDRS`。
-- **网关版本**：强制要求 CPA v8.0.0+。CPA v8 可读取原 v7 格式 `config.yaml`，OMC 首次保存配置时会触发其迁移至 v8 结构，但在此之前会自动将原始 YAML 加密备份以便随时下载或回退（见 [CPA v8 集成契约](cpa-v8-compat.md)）。其中载荷替换规则的 `system`/`developer` 角色、`target.paths` 路径目标及 `{ pattern, replacement }` 正则条目需 CPA v8.0.77+；v8.0.75–v8.0.76 仅支持 `role: user` 与字面量映射，早于 v8.0.75 的版本不支持载荷替换。
+- **网关版本**：强制要求 CPA v8.1.29+，除 CPA 豁免的插件托管路径外仅调用 `/v8/management` 管理接口。CPA v8 可读取原 v7 格式 `config.yaml`，OMC 首次保存配置时会先通过 `GET /v8/management/config.yaml?raw=true` 原样读取并加密备份旧版 YAML（支持随时下载或回退），再由 CPA 完成向 v8 结构的迁移（见 [CPA v8 集成契约](cpa-v8-compat.md)）。
 - **子路径与搜索引擎**：配置了 `OMCPA_BASE_PATH` 时反代须完整保留前缀并转发；所有响应默认附带 `X-Robots-Tag: noindex, nofollow, …` 且支持 `/robots.txt` 禁止收录。
 - **容器运行时**：非 root（`10001:10001`）、只读根文件系统，内置健康检查；当 CPA 离线时 `/api/healthz` 返回 `degraded` 而不崩溃退出。
 
@@ -49,6 +49,6 @@
 
 - **CPA 模型目录（`models.router-for.me`）**：`https://models.router-for.me/models.json`、`https://models.router-for.me/codex_client_models.json` 与 `https://models.router-for.me/devin_models.json` 在 `apps/web/src/shared/types/configSchema.ts` 中仅作为 CPA `models.catalog`、`models.codex-catalog`、`models.devin-catalog` 配置项的输入框占位示例。Model Square 的**刷新目录**按钮只调用 CPA 管理接口（`POST /v8/management/routing/model-definitions/refresh`，`internal/api/model_square_refresh.go`、`internal/cpa/management/client_model_definitions.go`），由 CPA 自行拉取目录。
 - **OMC-Community 插件注册表（`raw.githubusercontent.com`）**：`https://raw.githubusercontent.com/omc-community/omc-plugins/main/registry.json`（`internal/pluginregistry/registry.go`）在开启 OMC-Community 插件源开关时由 OMC 同步写入 CPA 的 `plugins.store-sources`（`internal/api/management_plugin_source.go`）。注册表与插件包均由 CPA 下载；OMC 的后台与手动插件更新检查（`internal/api/management_plugins.go`）仅查询 CPA 管理接口。
-- **上游 OAuth 配额与订阅端点**：`internal/quota/service.go`、`internal/quota/devin.go` 与 `internal/quota/google_ultra.go` 白名单中的各提供商配额端点（`chatgpt.com`、`api.anthropic.com`、`daily-cloudcode-pa.googleapis.com`、`daily-cloudcode-pa.sandbox.googleapis.com`、`cloudcode-pa.googleapis.com`、`generativelanguage.googleapis.com`、`api.kimi.com`、`api.kimi.ai`、`cli-chat-proxy.grok.com`、`api.x.ai`、`api.meta.ai`、`server.codeium.com`）均经由 CPA 的 `api-call` 管理接口转发，由 CPA 使用受管凭据发起请求。
+- **上游 OAuth 配额与订阅端点**：`internal/quota/service.go`、`internal/quota/devin.go` 与 `internal/quota/google_ultra.go` 白名单中的各提供商配额端点（`chatgpt.com`、`api.anthropic.com`、`daily-cloudcode-pa.googleapis.com`、`daily-cloudcode-pa.sandbox.googleapis.com`、`cloudcode-pa.googleapis.com`、`generativelanguage.googleapis.com`、`api.kimi.com`、`api.kimi.ai`、`cli-chat-proxy.grok.com`、`api.x.ai`、`api.meta.ai`、`api.github.com`、`server.codeium.com`）均经由 CPA 的 `api-call` 管理接口转发，由 CPA 使用受管凭据发起请求。
 
 OMC、CPA 与更新器的出站代理路由说明见[更新](operate/updates.md)，全部环境变量开关见[环境变量](reference/environment.md)。

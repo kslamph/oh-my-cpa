@@ -56,7 +56,7 @@ import {
 } from '../../src/shared/theme/themePreference.ts';
 import { mixOklab, mixSrgb, oklchHue, oklchLightness } from '../../src/shared/theme/colorMath.ts';
 import { RADIUS } from '../../src/shared/theme/radius.ts';
-import { TEXT } from '../../src/shared/theme/typography.ts';
+import { LARGE_TIER_QUERY, TEXT, TEXT_LARGE, type TextStep } from '../../src/shared/theme/typography.ts';
 import { OVERLAY_Z } from '../../src/shared/components/ui/overlay-z.ts';
 import { cn } from '../../src/shared/lib/utils.ts';
 
@@ -619,12 +619,37 @@ const TYPE_RULES: Record<string, RegExp> = {
 };
 const TAILWIND_OFF_SCALE = /^(?:text-(?:2xs|xs|sm|md|base|lg|xl|\d+xl|\[[\d.]+(?:px|rem)\])|font-(?:thin|extralight|light|bold|extrabold|black|\[.*\])|leading-(?:snug|loose|\d+|\[.*\])|tracking-(?:tighter|wider|widest|\[.*\]))$/;
 
-test('the stylesheet declares the type scale the theme module exports', () => {
-  const css = readSource('index.css');
-  const declared = Object.fromEntries(
+/**
+ * The stylesheet split at its large optical tier: the one block under `LARGE_TIER_QUERY`, and
+ * everything else, which is the standard tier.
+ */
+function opticalTierCss(): { standard: string; large: string } {
+  const css = readStrippedSource('index.css');
+  const query = LARGE_TIER_QUERY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
+  const blocks = extractBalancedCssBlocks(css, new RegExp(`@media\\s*${query}\\s*\\{`));
+  assert.equal(blocks.length, 1, `index.css declares the large tier in one ${LARGE_TIER_QUERY} block`);
+  const [block] = blocks;
+  return { standard: css.slice(0, block!.start) + css.slice(block!.end), large: block!.body };
+}
+
+function declaredPx(css: string, property: string): number[] {
+  return [...css.matchAll(new RegExp(`--${property}:\\s*(\\d+)px;`, 'g'))].map(([, value]) => Number(value));
+}
+
+test('the stylesheet declares the type scale the theme module exports, on both optical tiers', () => {
+  const { standard, large } = opticalTierCss();
+  const steps = (css: string) => Object.fromEntries(
     [...css.matchAll(/--text-([a-z]+):\s*(\d+)px;/g)].map(([, step, value]) => [step, Number(value)]),
   );
-  assert.deepEqual(declared, TEXT);
+  assert.deepEqual(steps(standard), TEXT);
+  assert.deepEqual(steps(large), TEXT_LARGE);
+  // The large tier raises every step a little and keeps the scale's order, so a role keeps its
+  // rank against its neighbours rather than one step catching up with the next.
+  const order = Object.keys(TEXT) as TextStep[];
+  for (const [index, step] of order.entries()) {
+    assert.ok(TEXT_LARGE[step] > TEXT[step] && TEXT_LARGE[step] / TEXT[step] <= 1.1, step);
+    if (index > 0) assert.ok(TEXT_LARGE[step] > TEXT_LARGE[order[index - 1]!], step);
+  }
 });
 
 test('class merging reads every step of the type scale as a size, never as a colour', () => {
@@ -2058,7 +2083,7 @@ test('skeleton breathing, sidebar selection highlight, and request stream avoid 
   assert.ok(selectedIdx > -1 && checkedIdx > selectedIdx, '.request-row.is-checked keeps its tint and precedence after .is-selected');
   assert.doesNotMatch(foldControlsCss, /:has\(/);
 
-  // Request Events page height subtracts both the app header and the desktop shell body inset
+  // Request Records page height subtracts both the app header and the desktop shell body inset
   // so `.app-content` has zero spurious overflow behind the virtualized list.
   assert.match(indexCss, /--app-body-inset:\s*8px;/);
   assert.match(indexCss, /\.app-shell > \.app-body\s*\{[^}]*height:\s*calc\(100% - var\(--app-body-inset\) \* 2\);/);
@@ -2079,4 +2104,115 @@ test('skeleton breathing, sidebar selection highlight, and request stream avoid 
   assert.match(modelSquareCss, /\.is-scrolling\s+\.model-row[^{]*\{[^}]*transition:\s*none;/);
   assert.match(modelSquareCss, /\.model-details:focus-visible::after\s*\{[^}]*outline:/);
   assert.match(modelSquareCss, /@media\s*\(min-width:\s*641px\)\s*\{[^}]*\.maker-strip:global\(\.scroll-fade-x\)\s*\{[^}]*mask:\s*none;[^}]*animation:\s*none;/);
+});
+
+/*
+ * The page frame and its measures (docs/dev/design.md, Page frame). Every page and the top bar stand
+ * on one frame whose content runs to a measure and then centres, so a wider screen adds air around
+ * the page rather than length to its rows: a frame as wide as a 2K screen put a credential's name
+ * and its quota a screen apart. A page of another kind reads another declared measure through a
+ * modifier on `.terminal-page`; a width of its own would float it off the bar's axis.
+ */
+test('the page measures and config rails scale proportionally across both optical tiers', () => {
+  const { standard, large } = opticalTierCss();
+  for (const measure of ['page-max', 'page-form-max', 'page-wide-max', 'config-rail']) {
+    const [standardPx, ...rest] = declaredPx(standard, measure);
+    const [largePx] = declaredPx(large, measure);
+    if (measure === 'config-rail') {
+      // Narrow desktop (`<= 1100px`) shrinks `--config-rail` to 200px inside `.config-page`.
+      assert.deepEqual(rest, [200], `--${measure} is declared once on :root and once for <=1100px`);
+    } else {
+      assert.deepEqual(rest, [], `--${measure} is declared once on the standard tier`);
+    }
+    assert.ok(standardPx && largePx, `--${measure} is declared on both tiers`);
+    // The large tier grows the measure in the body step's own proportion, to the nearest 8px.
+    assert.ok(Math.abs(largePx - (standardPx * TEXT_LARGE.body) / TEXT.body) <= 8, measure);
+  }
+  // Measured in the body step, the frame is about 110 wide, room for a row of tiles or a table, the
+  // form about 70, a label and its control within one glance, and the wide measure about 135, the
+  // request list's dozen whole columns. None is the screen.
+  const ems = (measure: string) => declaredPx(standard, measure)[0]! / TEXT.body;
+  assert.ok(ems('page-max') >= 100 && ems('page-max') <= 120, `--page-max is ${ems('page-max')} body steps`);
+  assert.ok(ems('page-form-max') >= 60 && ems('page-form-max') <= 80, `--page-form-max is ${ems('page-form-max')} body steps`);
+  assert.ok(ems('page-wide-max') > ems('page-max') && ems('page-wide-max') <= 140, `--page-wide-max is ${ems('page-wide-max')} body steps`);
+
+  // Both config rails fit beside the form-measure settings column on both optical tiers.
+  const configGap = 32;
+  const standardRail = declaredPx(standard, 'config-rail')[0]!;
+  const largeRail = declaredPx(large, 'config-rail')[0]!;
+  assert.ok(standardRail * 2 + configGap * 2 + declaredPx(standard, 'page-form-max')[0]! <= declaredPx(standard, 'page-max')[0]!);
+  assert.ok(largeRail * 2 + configGap * 2 + declaredPx(large, 'page-form-max')[0]! <= declaredPx(large, 'page-max')[0]!);
+
+  const indexCss = readStrippedSource('index.css');
+  assert.match(indexCss, /\.terminal-page\.is-form\s*\{\s*--page-max:\s*var\(--page-form-max\);\s*\}/);
+  assert.match(indexCss, /\.terminal-page\.is-wide\s*\{\s*--page-max:\s*var\(--page-wide-max\);\s*\}/);
+  // A form is one column: the preference groups are never split into side-by-side columns.
+  assert.match(readSource('features/settings/OmcSettingsPage.tsx'), /className="terminal-page is-form omc-settings-page"/);
+  assert.doesNotMatch(indexCss, /omc-settings-columns/);
+
+  // Config workbench rails share one row height, resting ink parity and non-shrinking 16px icons.
+  const configCss = readStrippedSource('features/config/components/config.css');
+  const navBtnRule = configCss.match(/\.config-nav-btn\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(navBtnRule, /height:\s*var\(--config-nav-row\);/);
+  assert.match(navBtnRule, /color:\s*var\(--fg-2\);/);
+  assert.match(navBtnRule, /font-size:\s*var\(--text-body\);/);
+  const navIconRule = configCss.match(/\.config-nav-btn-left\s*>\s*\.omc-icon\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(navIconRule, /flex:\s*none;/);
+  assert.match(navIconRule, /width:\s*16px;/);
+  assert.match(navIconRule, /font-size:\s*var\(--text-title\);/);
+  const outlineTrackRule = configCss.match(/\.config-outline-track\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(outlineTrackRule, /--outline-row:\s*var\(--config-nav-row\);/);
+});
+
+test('every page stands on the page frame while shell top-bar chrome stays anchored full-width', () => {
+  const indexCss = readStrippedSource('index.css');
+  const frameWidth = /max-width:\s*calc\(var\(--page-max\)\s*\+\s*var\(--page-gutter\)\s*\*\s*2\)/;
+  assert.match(indexCss.match(/\.terminal-page\s*\{([^}]*)\}/)?.[1] ?? '', frameWidth);
+  assert.match(indexCss.match(/\.terminal-page\s*\{([^}]*)\}/)?.[1] ?? '', /padding:[^;]*var\(--page-gutter\)/);
+  const headerFrame = indexCss.match(/\.app-header-frame\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(headerFrame, /width:\s*100%;/);
+  assert.doesNotMatch(headerFrame, /max-width:/);
+  assert.match(headerFrame, /padding-inline:[^;]*var\(--page-gutter\)/);
+  assert.match(indexCss.match(/(?:^|\n)\.app-breadcrumb\s*\{([^}]*)\}/)?.[1] ?? '', /font-size:\s*var\(--text-body\);/);
+  for (const shell of ['shared/components/common/AppLayout.tsx', 'shared/components/common/ShellLoading.tsx']) {
+    assert.match(readSource(shell), /className="app-header[^"]*">\s*<div className="app-header-frame">/, shell);
+  }
+
+  // The classes a route puts beside `terminal-page` - global ones and its own module's - never
+  // declare a width of their own (a rule on the page's children, such as a reading column, may).
+  // The boundary before a selector is looked behind rather than matched, so one rule's closing
+  // brace still opens the next: a consumed brace would skip every second rule in a row.
+  const rules = (css: string) => [...css.matchAll(/(?<=^|[{}])\s*([^{}@]+?)\s*\{([^{}]*)\}/g)]
+    .map(([, selectors, body]) => ({ selectors: selectors!.split(',').map((s) => s.trim()), body: body! }));
+  // A measure is a modifier on `.terminal-page` itself, so a page's own class never redeclares
+  // `--page-max` either.
+  const widthOf = (css: string, className: string) => rules(css)
+    .filter((rule) => rule.selectors.includes(`.${className}`) && /(?:^|;)\s*(?:max-width|--page-max)\s*:/.test(rule.body))
+    .map((rule) => rule.body.trim());
+  assert.deepEqual(widthOf('.page { max-width: 1440px; }', 'page'), ['max-width: 1440px;']);
+  assert.deepEqual(widthOf('.helper { display: grid; }\n.page { max-width: 1440px; }', 'page'), ['max-width: 1440px;']);
+  assert.deepEqual(widthOf('@media (max-width: 900px) { .a { gap: 0; } .page { max-width: 1440px; } }', 'page'), ['max-width: 1440px;']);
+  assert.deepEqual(widthOf('.page { --page-max: 2240px; }', 'page'), ['--page-max: 2240px;']);
+  const allCss = getSourceEntries().filter((entry) => entry.isCss).map((entry) => strippedSource(entry)).join('\n');
+  const offenders: string[] = [];
+  let pages = 0;
+  for (const entry of getSourceEntries().filter((candidate) => candidate.isTsx)) {
+    const source = strippedSource(entry);
+    const moduleImport = /import\s+styles\s+from\s+['"]([^'"]+\.module\.css)['"]/.exec(source)?.[1];
+    for (const [attribute] of source.matchAll(/className=\{?[^\n]*?\bterminal-page(?![-\w])[^\n]*/g)) {
+      pages += 1;
+      for (const [, global] of attribute.matchAll(/(?<![\w-])([a-z][\w-]*-page)(?![-\w])/g)) {
+        if (global === 'terminal-page') continue;
+        for (const body of widthOf(allCss, global!)) offenders.push(`${entry.relative}: .${global} { ${body} }`);
+      }
+      if (!moduleImport) continue;
+      const moduleCss = stripCodeComments(readFileSync(path.resolve(path.dirname(entry.file), moduleImport), 'utf8'));
+      for (const [, dotted, bracketed] of attribute.matchAll(/styles(?:\.([\w]+)|\[\s*['"]([\w-]+)['"]\s*\])/g)) {
+        const className = dotted ?? bracketed!;
+        for (const body of widthOf(moduleCss, className)) offenders.push(`${entry.relative}: ${moduleImport} .${className} { ${body} }`);
+      }
+    }
+  }
+  assert.ok(pages >= 20, `expected every console route's page root, found ${pages}`);
+  assert.deepEqual([...new Set(offenders)], []);
 });

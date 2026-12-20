@@ -33,10 +33,10 @@ import QuotaCapacityDialog from '../src/features/quota/QuotaCapacityDialog';
 import { CredentialList } from '../src/features/oauth/CredentialList';
 import { CredentialCards } from '../src/features/oauth/CredentialCards';
 import { ProviderStrip } from '../src/features/oauth/ProviderStrip';
-import type { CredentialActions } from '../src/features/oauth/CredentialParts';
+import type { CredentialActions } from '../src/features/oauth/credentialFacts';
 import { OAuthManagementPage } from '../src/features/oauth/OAuthManagementPage';
 import { BatchActionBar } from '../src/features/oauth/credentials/BatchActionBar';
-import { installOmcApi } from './support/omcApi';
+import { installOmcApi, json } from './support/omcApi';
 import { renderWithOmc, preferReducedMotionForTest } from './support/render';
 import { buildCredentialSections } from '../src/features/oauth/credentialSections';
 import { buildOAuthWorkspaceProjection } from '../src/features/oauth/oauthWorkspaceLogic';
@@ -203,8 +203,8 @@ describe('credential quota body details', () => {
     </MemoryRouter>,
   );
 
-  it('displays reset grants, credit balances, and failed refresh diagnostics', () => {
-    const { rerender } = renderBody(quota('claude-grants', [], {
+  it('displays reset grants and credit balances', () => {
+    renderBody(quota('claude-grants', [], {
       provider: 'claude',
       reset_grants: [
         { id: 'grant-weekly', label: 'Weekly Reset', resets_total: 2, resets_left: 1, ends_at_ms: NOW_MS + 3 * 24 * 60_000, clears: ['five_hour'] },
@@ -223,29 +223,6 @@ describe('credential quota body details', () => {
     expect(screen.queryByText('Spent')).toBeNull();
     expect(screen.getByText('Cloud session credits')).toBeTruthy();
     expect(screen.getByText(/\$35\.00 left/)).toBeTruthy();
-
-    rerender(
-      <MemoryRouter>
-        <I18nProvider>
-          <CredentialQuotaBody
-            item={quota('codex-main', [quotaWindow('five_hour', 100, 600)], {
-              status: 'error',
-              observed_at_ms: NOW_MS - 3 * 24 * HOUR_MS,
-              error: 'HTTP 401: unauthorized',
-              recommendation: { status: 'needs_reauth', priority: 'critical', action: 'reauth', reason: 'reauthorize' },
-              last_refresh: { attempted_at_ms: NOW_MS - 60_000, outcome: 'failed', error: 'HTTP 401: unauthorized' },
-            })}
-            credentialLabel="codex-main"
-            nowMS={NOW_MS}
-            isDemo={false}
-          />
-        </I18nProvider>
-      </MemoryRouter>,
-    );
-    expect(screen.getByText('Error')).toBeTruthy();
-    expect(screen.getByText(/Last refresh failed/)).toBeTruthy();
-    expect(screen.getAllByText(/HTTP 401: unauthorized/).length).toBeGreaterThan(0);
-    expect(screen.getByText('100%')).toBeTruthy();
   });
 
   it('shows a quota plugin\'s reset cards by kind with each card\'s expiry, and nothing when it lists none', () => {
@@ -405,7 +382,7 @@ describe('credential quota body details', () => {
     expect(document.querySelector('[data-reset-zero="codex"]')?.textContent).toContain('0');
   });
 
-  it('confirms observed zero resets only with reset-read evidence and surfaces reset read errors', () => {
+  it('confirms observed zero resets only with reset-read evidence', () => {
     const { rerender } = renderBody(quota('claude-ordered', [quotaWindow('five_hour', 60, 3)], {
       provider: 'claude',
       reset_grants_observed: true,
@@ -417,7 +394,6 @@ describe('credential quota body details', () => {
     }));
     const grantNodes = Array.from(document.querySelectorAll<HTMLElement>('[data-quota-reset-grant]'));
     expect(grantNodes.map((node) => node.getAttribute('data-quota-reset-grant'))).toEqual(['grant-soon', 'grant-later']);
-    expect(screen.getByTestId('quota-reset-error-grants').textContent).toContain('rate limited');
 
     // Without reset-read evidence (e.g. after a failed initial grants read and restart), do not claim 0.
     rerender(
@@ -450,7 +426,7 @@ describe('credential quota body details', () => {
     expect(document.querySelector('[data-quota-reset="grants"]')).toBeNull();
     expect(document.querySelector('[data-reset-zero="claude"]')?.textContent).toContain('0');
 
-    // Codex read failure with zero count surfaces a warning instead of silent 0.
+    // A failed Codex read with a zero count does not claim 0 either; its notice says what failed.
     rerender(
       <MemoryRouter>
         <I18nProvider>
@@ -467,7 +443,6 @@ describe('credential quota body details', () => {
       </MemoryRouter>,
     );
     expect(document.querySelector('[data-reset-zero="codex"]')).toBeNull();
-    expect(screen.getByTestId('quota-reset-error-credits').textContent).toContain('HTTP 403');
   });
 
   it('keeps the drawer read-only and spends a credit only through the redemption dialog', async () => {
@@ -623,12 +598,13 @@ describe('credential quota body details', () => {
 
 function renderCredentialRow(
   item: QuotaItem,
-  { onRefresh, onOpen = vi.fn(), onRename = vi.fn(async () => true), onRedeemCredit = vi.fn(), onReauthenticate = vi.fn(), fileOverrides = {} }: {
+  { onRefresh, onOpen = vi.fn(), onRename = vi.fn(async () => true), onRedeemCredit = vi.fn(), onReauthenticate = vi.fn(), onClearCooldown = vi.fn(), fileOverrides = {} }: {
     onRefresh?: () => void;
     onOpen?: CredentialActions['onOpen'];
     onRename?: CredentialActions['onRename'];
     onRedeemCredit?: CredentialActions['onRedeemCredit'];
     onReauthenticate?: CredentialActions['onReauthenticate'];
+    onClearCooldown?: CredentialActions['onClearCooldown'];
     fileOverrides?: Partial<ManagementAuthFile>;
   } = {},
 ) {
@@ -637,7 +613,7 @@ function renderCredentialRow(
   const actions: CredentialActions = {
     isBusy: () => false, isRefreshingQuota: () => false, siwcBadge: () => undefined,
     onSelect: vi.fn(), onPick: vi.fn(), onToggle: vi.fn(), onDownload: vi.fn(), onDelete: vi.fn(), onOpen, onRename,
-    onRefreshQuota: onRefresh ?? vi.fn(), onClearCooldown: vi.fn(), onRedeemCredit, onReauthenticate, onOpenSIWC: vi.fn(), onOpenModelRules: vi.fn(),
+    onRefreshQuota: onRefresh ?? vi.fn(), onClearCooldown, onRedeemCredit, onReauthenticate, onOpenSIWC: vi.fn(),
   };
   if (!onRefresh) section.records = section.records.map((record) => ({ ...record, canRefreshQuota: false }));
   return render(
@@ -650,6 +626,14 @@ function renderCredentialRow(
 }
 
 describe('credential list row', () => {
+  it('opens the selected credential exclusions from its menu', async () => {
+    const onOpen = vi.fn();
+    renderCredentialRow(quota('codex-menu-models', []), { onOpen });
+    fireEvent.click(screen.getByRole('button', { name: 'More actions: codex-menu-models' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Disable models' }));
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ authIndex: 'codex-menu-models' }), 'excluded');
+  });
+
   it('opens targeted sign-in from a quota authentication failure', () => {
     const onReauthenticate = vi.fn();
     const onRefresh = vi.fn();
@@ -666,15 +650,39 @@ describe('credential list row', () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
-  it('makes credential warnings reachable by keyboard', async () => {
+  it('clears a cooldown from the state that reports it', async () => {
+    const onClearCooldown = vi.fn();
+    const onOpen = vi.fn();
+    renderCredentialRow(quota('cooling', [quotaWindow('five_hour', 40, 2)], {
+      status: 'cooldown', active_cooldown: { is_active: true, recover_at_ms: NOW_MS + 25 * 60_000 },
+    }), { onClearCooldown, onOpen });
+    fireEvent.click(screen.getByTestId('oauth-credential-verdict'));
+    const detail = await screen.findByTestId('oauth-credential-verdict-detail');
+    expect(detail.textContent).toContain('Expected recovery');
+    fireEvent.click(within(detail).getByRole('button', { name: 'Clear cooldown' }));
+    expect(onClearCooldown).toHaveBeenCalledWith(expect.objectContaining({ authIndex: 'cooling' }));
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('explains a problem credential in its row and to the keyboard', async () => {
     renderCredentialRow(quota('warning', []), { fileOverrides: { status_message: 'Credential needs attention' } });
-    const warning = screen.getByTestId('oauth-credential-warning');
-    expect(warning.getAttribute('tabindex')).toBe('0');
+    const state = screen.getByTestId('oauth-credential-status');
+    expect(state.querySelector('[data-credential-cause]')?.textContent).toBe('Credential needs attention');
+    const verdict = state.querySelector<HTMLElement>('[data-status-explained="true"]')!;
     fireEvent.keyDown(document, { key: 'Tab' });
-    warning.focus();
-    expect(document.activeElement).toBe(warning);
-    await screen.findByRole('tooltip');
-    expect(screen.getByRole('tooltip').textContent).toContain('Credential needs attention');
+    verdict.focus();
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Credential needs attention');
+  });
+
+  it('opens an in-place popover with formatted raw JSON when a problem verdict carries an upstream JSON error', async () => {
+    const raw = '{"error":{"code":429,"message":"You have exhausted your capacity on this model.","status":"RESOURCE_EXHAUSTED"}}';
+    renderCredentialRow(quota('ag-429', []), { fileOverrides: { status_message: raw } });
+    const state = screen.getByTestId('oauth-credential-status');
+    expect(state.querySelector('[data-credential-cause]')?.textContent).toBe('You have exhausted your capacity on this model.');
+    fireEvent.click(screen.getByTestId('oauth-credential-verdict'));
+    const detail = await screen.findByTestId('oauth-credential-verdict-detail');
+    expect(detail.textContent).toContain('You have exhausted your capacity on this model.');
+    expect(detail.textContent).toContain('"RESOURCE_EXHAUSTED"');
   });
 
   it('shows the five-hour and weekly limits in place with reset times, unused window duration, and derived estimate markers', () => {
@@ -688,11 +696,12 @@ describe('credential list row', () => {
     expect(within(cells[1]).getByText('~2d left')).toBeTruthy();
   });
 
-  it('shows Claude and Codex reset badges on List and inline expiry rows on Card view', () => {
+  it('shows Claude and Codex reset badges on List and inline expiry rows on Card view', async () => {
     const onOpen = vi.fn();
     const claudeItem = quota('claude-grants-row', [quotaWindow('five_hour', 50, 2)], {
       type: 'claude',
       provider: 'claude',
+      reset_grants_error: 'rate_limited',
       reset_grants: [
         { id: 'grant-later', label: 'Monthly', resets_total: 2, resets_left: 2, ends_at_ms: NOW_MS + 9 * 24 * HOUR_MS },
         { id: 'grant-soon', label: 'Weekly', resets_total: 2, resets_left: 1, ends_at_ms: NOW_MS + 2 * 24 * HOUR_MS },
@@ -729,7 +738,8 @@ describe('credential list row', () => {
     const errListView = renderCredentialRow(claudeErrorItem, {
       fileOverrides: { type: 'claude', provider: 'claude' },
     });
-    expect(within(errListView.container).getByRole('button', { name: /Reset info unavailable/i })).toBeTruthy();
+    fireEvent.click(within(errListView.container).getByRole('button', { name: /Reset info unavailable/i }));
+    expect((await screen.findByTestId('oauth-credential-notices')).textContent).toContain('rate limited');
     errListView.unmount();
 
     const files = [
@@ -742,7 +752,7 @@ describe('credential list row', () => {
     const actions: CredentialActions = {
       isBusy: () => false, isRefreshingQuota: () => false, siwcBadge: () => undefined,
       onSelect: vi.fn(), onPick: vi.fn(), onToggle: vi.fn(), onDownload: vi.fn(), onDelete: vi.fn(), onOpen, onRename: vi.fn(async () => true),
-      onRefreshQuota: vi.fn(), onClearCooldown: vi.fn(), onRedeemCredit: vi.fn(), onReauthenticate: vi.fn(), onOpenSIWC: vi.fn(), onOpenModelRules: vi.fn(),
+      onRefreshQuota: vi.fn(), onClearCooldown: vi.fn(), onRedeemCredit: vi.fn(), onReauthenticate: vi.fn(), onOpenSIWC: vi.fn(),
     };
     const cardView = render(
       <MemoryRouter>
@@ -763,9 +773,11 @@ describe('credential list row', () => {
     const claudeGrantRows = Array.from(cardView.container.querySelectorAll<HTMLElement>('[data-card-reset-grant]'));
     expect(claudeGrantRows.map((row) => row.getAttribute('data-card-reset-grant'))).toEqual(['grant-soon', 'grant-later']);
 
-    // Card mode shows reset read errors once (inline below quota tracks), not repeated in the traits row.
-    expect(cardView.container.querySelector('[data-quota-reset-error="true"]')).toBeNull();
-    expect(cardView.container.querySelector('[data-card-reset-error="claude"]')?.textContent).toContain('rate limited');
+    // Resets a card lists in full are not counted by a mark as well, a failed read beside retained
+    // grants stays visible on the card, and a failed read with no retained grants is a notice.
+    expect(cardView.container.querySelector('[data-quota-credits]')).toBeNull();
+    expect(cardView.container.querySelector('[data-quota-reset-error]')?.textContent).toContain('rate limited');
+    expect(within(cardView.container).getByRole('button', { name: /Reset info unavailable/i })).toBeTruthy();
     cardView.unmount();
   });
 
@@ -812,7 +824,7 @@ describe('credential list row', () => {
     const actions: CredentialActions = {
       isBusy: () => false, isRefreshingQuota: () => false, siwcBadge: () => undefined,
       onSelect: vi.fn(), onPick: vi.fn(), onToggle: vi.fn(), onDownload: vi.fn(), onDelete: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(async () => true),
-      onRefreshQuota: vi.fn(), onClearCooldown: vi.fn(), onRedeemCredit: vi.fn(), onReauthenticate: vi.fn(), onOpenSIWC: vi.fn(), onOpenModelRules: vi.fn(),
+      onRefreshQuota: vi.fn(), onClearCooldown: vi.fn(), onRedeemCredit: vi.fn(), onReauthenticate: vi.fn(), onOpenSIWC: vi.fn(),
     };
     let setItem!: (item: QuotaItem) => void;
     const Host = () => {
@@ -836,11 +848,11 @@ describe('credential list row', () => {
     }
   });
 
-  it('triggers inline quota refresh, renewal badge navigation, and inline rename', async () => {
+  it('triggers inline quota refresh, the fix a notice offers, and inline rename', async () => {
     const refresh = vi.fn();
     const onOpen = vi.fn();
     const onRename = vi.fn<CredentialActions['onRename']>(async () => true);
-    const { container } = renderCredentialRow(
+    renderCredentialRow(
       quota('codex-stale', [
         quotaWindow('five_hour', 40, 2),
         { id: 'ag_req', label: 'Gemini Models · Requests', kind: 'five_hour', scope: 'group', period_hours: 5, remaining_percent: 80 },
@@ -873,9 +885,21 @@ describe('credential list row', () => {
     fireEvent.click(refreshBtn);
     expect(refresh).toHaveBeenCalledTimes(1);
 
-    const badge = container.querySelector('[data-testid="oauth-credential-renewal-badge"]')!;
-    expect(badge.getAttribute('data-renewal-state')).toBe('retry_scheduled');
-    fireEvent.click(badge);
+    const note = screen.getByRole('button', { name: 'Note' });
+    fireEvent.pointerDown(note, { pointerType: 'touch' });
+    fireEvent.click(note);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(await screen.findByText('two months at half price')).toBeTruthy();
+
+    // The most pressing notice speaks for the row; opened, every notice stands with its own fix.
+    const notice = screen.getByTestId('oauth-credential-notice');
+    expect(notice.getAttribute('data-credential-notice')).toBe('refresh-failed');
+    expect(notice.textContent).toContain('+1');
+    fireEvent.click(notice);
+    const notices = await screen.findByTestId('oauth-credential-notices');
+    expect(notices.textContent).toContain('HTTP 401: unauthorized');
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(within(notices).getByRole('button', { name: 'View auto-renewal' }));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ authIndex: 'codex-stale' }), 'renewal');
 
     fireEvent.click(screen.getByTestId('oauth-credential-rename'));
@@ -1172,6 +1196,106 @@ describe('provider sections across pages', () => {
     }
   });
 
+  it('restores the remembered provider tab, honors deep links, and falls back to all when unavailable', async () => {
+    const files = [
+      file('codex-main', { type: 'codex', provider: 'codex' }),
+      file('claude-main', { type: 'claude', provider: 'claude' }),
+    ];
+    const api = installOmcApi({ authFiles: files.map(entry => ({ file: entry, fields: {} })) });
+    api.on('GET', '/management/quota', () => ({ quotas: [] }));
+    const drawnProviders = () => screen.getAllByTestId('oauth-credential-section').map(section => section.getAttribute('data-provider'));
+    const viewWrites = () => api.preferenceWrites().filter(write => write.key === 'oauth_management_view_v1');
+
+    // Selecting Codex saves it and a fresh bare visit restores Codex.
+    const first = renderWithOmc(
+      <RouterProvider router={createMemoryRouter([{ path: '*', element: <OAuthManagementPage /> }], { initialEntries: ['/oauth-management'] })} />,
+    );
+    try {
+      await waitFor(() => expect(drawnProviders()).toEqual(['claude', 'codex']));
+      fireEvent.click(screen.getByTestId('oauth-provider-codex'));
+      await waitFor(() => expect(drawnProviders()).toEqual(['codex']));
+      await waitFor(() => expect(viewWrites()).toHaveLength(1));
+      expect(api.state.preferences.oauth_management_view_v1).toMatchObject({ provider: 'codex' });
+    } finally {
+      first.unmount();
+    }
+
+    const restored = renderWithOmc(
+      <RouterProvider router={createMemoryRouter([{ path: '*', element: <OAuthManagementPage /> }], { initialEntries: ['/oauth-management'] })} />,
+    );
+    try {
+      await waitFor(() => expect(drawnProviders()).toEqual(['codex']));
+      expect(screen.getByTestId('oauth-provider-codex').getAttribute('aria-current')).toBe('true');
+      expect(viewWrites()).toHaveLength(1);
+    } finally {
+      restored.unmount();
+    }
+
+    // A deep link overrides the restored provider without overwriting the saved preference.
+    const deepLink = renderWithOmc(
+      <RouterProvider router={createMemoryRouter([{ path: '*', element: <OAuthManagementPage /> }], { initialEntries: ['/oauth-management?provider=claude'] })} />,
+    );
+    try {
+      await waitFor(() => expect(drawnProviders()).toEqual(['claude']));
+      expect(screen.getByTestId('oauth-provider-claude').getAttribute('aria-current')).toBe('true');
+      expect(viewWrites()).toHaveLength(1);
+      expect(api.state.preferences.oauth_management_view_v1).toMatchObject({ provider: 'codex' });
+    } finally {
+      deepLink.unmount();
+    }
+
+    // An unavailable saved provider falls back to "All accounts" without writing preferences.
+    api.state.preferences.oauth_management_view_v1 = { provider: 'xai', pageSize: 12, layout: 'list', status: 'all', quota: 'all', sort: 'custom' };
+    const fallback = renderWithOmc(
+      <RouterProvider router={createMemoryRouter([{ path: '*', element: <OAuthManagementPage /> }], { initialEntries: ['/oauth-management'] })} />,
+    );
+    try {
+      await waitFor(() => expect(drawnProviders()).toEqual(['claude', 'codex']));
+      expect(screen.getByTestId('oauth-provider-all').getAttribute('aria-current')).toBe('true');
+      expect(viewWrites()).toHaveLength(1);
+      // Clicking "All accounts" explicitly persists "all".
+      fireEvent.click(screen.getByTestId('oauth-provider-all'));
+      await waitFor(() => expect(viewWrites()).toHaveLength(2));
+      expect(api.state.preferences.oauth_management_view_v1).toMatchObject({ provider: 'all' });
+    } finally {
+      fallback.unmount();
+    }
+  });
+
+  it('disables provider selection while preferences load and allows URL-only switching after a failed read', async () => {
+    const files = [
+      file('codex-main', { type: 'codex', provider: 'codex' }),
+      file('claude-main', { type: 'claude', provider: 'claude' }),
+    ];
+    const api = installOmcApi({ authFiles: files.map(entry => ({ file: entry, fields: {} })) });
+    api.state.preferences.oauth_management_view_v1 = { provider: 'claude', pageSize: 12, layout: 'list', status: 'all', quota: 'all', sort: 'custom' };
+    api.on('GET', '/management/quota', () => ({ quotas: [] }));
+    const prefsRead = api.hold('GET', '/preferences');
+    const view = renderWithOmc(
+      <RouterProvider router={createMemoryRouter([{ path: '*', element: <OAuthManagementPage /> }], { initialEntries: ['/oauth-management'] })} />,
+    );
+    const drawnProviders = () => screen.getAllByTestId('oauth-credential-section').map(section => section.getAttribute('data-provider'));
+    try {
+      await waitFor(() => expect(drawnProviders()).toEqual(['claude', 'codex']));
+      const codexTab = screen.getByTestId('oauth-provider-codex') as HTMLButtonElement;
+      expect(codexTab.disabled).toBe(true);
+      expect((screen.getByTestId('oauth-provider-all') as HTMLButtonElement).disabled).toBe(true);
+      // Clicking while preferences are still loading must not switch prematurely.
+      fireEvent.click(codexTab);
+      expect(drawnProviders()).toEqual(['claude', 'codex']);
+
+      // After a failed read, URL-only switching is re-enabled without overwriting unread preferences.
+      await act(async () => { prefsRead.release(json({ error: 'read_unavailable' }, 503)); });
+      await waitFor(() => expect(codexTab.disabled).toBe(false));
+      fireEvent.click(codexTab);
+      await waitFor(() => expect(drawnProviders()).toEqual(['codex']));
+      expect(api.preferenceWrites().filter(write => write.key === 'oauth_management_view_v1')).toHaveLength(0);
+      expect(api.state.preferences.oauth_management_view_v1).toMatchObject({ provider: 'claude' });
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('sorts a provider by quota across pages and exposes SIWC and reset credit badges', async () => {
     const files = Array.from({ length: 13 }, (_, index) => file(`account-${String(index + 1).padStart(2, '0')}`,
       index === 12 ? { siwc_bound: true, siwc_status: 'valid', use_siwc: true } : {}));
@@ -1188,7 +1312,7 @@ describe('provider sections across pages', () => {
       fireEvent.click(await screen.findByText('Least quota left'));
       await waitFor(() => expect(visibleIdentities()[0]).toBe('account-13'));
       const firstRow = screen.getAllByTestId('oauth-credential-record')[0];
-      expect(within(firstRow).getByRole('button', { name: /^SIWC settings:/ }).getAttribute('data-siwc-badge')).toBe('active');
+      expect(within(firstRow).getByRole('button', { name: /^SIWC / }).getAttribute('data-siwc-badge')).toBe('active');
     } finally {
       view.unmount();
     }
@@ -1449,7 +1573,7 @@ describe('quota consumption and window capacity dialog', () => {
       await waitFor(() => expect(within(dialog).getByRole('region', { name: 'This cycle' }).textContent).toContain('$18.50'));
       expect(within(dialog).getByRole('region', { name: 'Last cycle' }).textContent).toContain('No record of the last cycle yet');
       expect(within(dialog).getByRole('region', { name: 'Projected total' }).textContent).toContain('Cycle just started');
-      expect(dialog.textContent).toContain('widened to whole buckets');
+      expect(dialog.textContent).toContain('widened to whole intervals');
     } finally { view.unmount(); }
 
     // Claude / Antigravity without verified subscription start+expiry must not show the trigger.
@@ -2285,7 +2409,7 @@ describe('dashboard model panels and heatmap alignment states', () => {
     }
   });
 
-  it('renders partially exhausted status instead of exceeded in Antigravity drawer and list views', async () => {
+  it('tells a spent model group as a notice under a serving state, not as exceeded', async () => {
     const partialItem = quota('ag-student', [
       { id: 'ag_gem_5h', label: 'Gemini Models · 5小时限制 (5-Hour)', kind: 'five_hour', scope: 'group', remaining_percent: 26, reset_at_ms: NOW_MS + 2 * HOUR_MS, reset_accuracy: 'exact' },
       { id: 'ag_claude_5h', label: 'Claude and GPT models · 5小时限制 (5-Hour)', kind: 'five_hour', scope: 'group', remaining_percent: 0, reset_at_ms: NOW_MS + 4 * HOUR_MS, reset_accuracy: 'exact' },
@@ -2305,26 +2429,6 @@ describe('dashboard model panels and heatmap alignment states', () => {
       status: 'exhausted',
       quota_exceeded: true,
     });
-
-    const { rerender } = render(
-      <MemoryRouter>
-        <I18nProvider>
-          <CredentialQuotaBody item={partialItem} credentialLabel="Student Pro" nowMS={NOW_MS} isDemo={false} />
-        </I18nProvider>
-      </MemoryRouter>,
-    );
-    expect(screen.getByText('Partially exhausted')).toBeTruthy();
-    expect(screen.queryByText('Exceeded')).toBeNull();
-    expect(screen.getByText(/claude-opus-5-5-high/)).toBeTruthy();
-
-    rerender(
-      <MemoryRouter>
-        <I18nProvider>
-          <CredentialQuotaBody item={allSpentItem} credentialLabel="All Spent" nowMS={NOW_MS} isDemo={false} />
-        </I18nProvider>
-      </MemoryRouter>,
-    );
-    expect(screen.getByText('Exceeded')).toBeTruthy();
 
     const agFiles = [
       file('student.json', { auth_index: 'ag-student', type: 'antigravity', provider: 'antigravity' }),
@@ -2348,7 +2452,6 @@ describe('dashboard model panels and heatmap alignment states', () => {
       onRedeemCredit: () => {},
       onReauthenticate: () => {},
       onOpenSIWC: () => {},
-      onOpenModelRules: () => {},
     };
     const listView = renderWithOmc(
       <MemoryRouter>
@@ -2362,14 +2465,16 @@ describe('dashboard model panels and heatmap alignment states', () => {
       </MemoryRouter>,
     );
     const rows = screen.getAllByTestId('oauth-credential-record');
-    expect(within(rows[0]!).getByText('Partially exhausted')).toBeTruthy();
+    expect(within(rows[0]!).getByText('Normal')).toBeTruthy();
+    expect(within(rows[0]!).queryByText('Exceeded')).toBeNull();
+    const notice = within(rows[0]!).getByTestId('oauth-credential-notice');
+    expect(notice.getAttribute('data-credential-notice')).toBe('pool-exhausted');
+    expect(notice.textContent).toBe('Partially exhausted+1');
     expect(within(rows[1]!).getByText('Exceeded')).toBeTruthy();
 
-    const partialStatusTrigger = rows[0]!.querySelector<HTMLElement>('[data-status-explained="true"]')!;
-    fireEvent.keyDown(document, { key: 'Tab' });
-    partialStatusTrigger.focus();
-    const availableTip = await screen.findByRole('tooltip');
-    expect(availableTip.textContent).toContain('other model groups remain available');
+    fireEvent.click(notice);
+    const available = await screen.findByTestId('oauth-credential-notices');
+    expect(available.textContent).toContain('other model groups remain available');
     listView.unmount();
 
     // When the surviving peer pool has incomplete/unknown capacity, the list explanation says unknown rather than available.
@@ -2400,10 +2505,10 @@ describe('dashboard model panels and heatmap alignment states', () => {
         />
       </MemoryRouter>,
     );
-    const unknownTrigger = screen.getByTestId('oauth-credential-record').querySelector<HTMLElement>('[data-status-explained="true"]')!;
-    fireEvent.keyDown(document, { key: 'Tab' });
-    unknownTrigger.focus();
-    const unknownTip = await screen.findByRole('tooltip');
-    expect(unknownTip.textContent).toContain('remaining capacity for other model groups is unknown');
+    expect(screen.queryByText('Normal')).toBeNull();
+    expect(screen.getByText('Partially exhausted')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('oauth-credential-verdict'));
+    const unknown = await screen.findByTestId('oauth-credential-verdict-detail');
+    expect(unknown.textContent).toContain('remaining capacity for other model groups is unknown');
   });
 });

@@ -27,16 +27,14 @@ must keep. Every setting is listed in [Environment variables](reference/environm
   proxies whose forwarding headers may be trusted. Both Compose files default to an
   empty trust list. Name only actual proxy peers; leave it unset for direct clients;
   never trust a public range.
-- **Gateway version**: The console requires CPA v8.0.0 or later and speaks its v8
-  Management API; a gateway older than v8 is refused and every page shows upgrade
-  guidance instead. CPA v8 reads an existing v7 `config.yaml` unchanged, so upgrading
-  CPA needs no configuration change. The console's first configuration save converts
-  such a file to the v8 layout, after keeping an encrypted copy of the original that the
-  configuration page offers for download (see [CPA contract](cpa-v8-compat.md)). Payload
-  replacement `system`/`developer` roles, `target.paths`, and `{ pattern, replacement }`
-  regex entries require CPA v8.0.77 or later; v8.0.75–v8.0.76 support only `role: user`
-  with literal mappings, and versions earlier than v8.0.75 do not support payload
-  replacement.
+- **Gateway version**: The console requires CPA v8.1.29 or later and speaks its v8
+  Management API exclusively (excluding CPA's exempted plugin-hosting paths). A gateway
+  without `/v8/management` routes or reporting a non-v8 config version is refused and every
+  page shows setup or upgrade guidance instead. CPA v8 reads an existing v7 `config.yaml`
+  unchanged, so upgrading CPA needs no configuration change. The console's first
+  configuration save converts such a file to the v8 layout, after reading the raw bytes via
+  `GET /v8/management/config.yaml?raw=true` and keeping an encrypted copy of the original
+  that the configuration page offers for download (see [CPA contract](cpa-v8-compat.md)).
 - **Gateway configuration**: Omitted request retries and maximum cooldown wait
   both mean `0`; the example's `3` and `30` apply only when explicitly configured.
   Header passthrough forwards filtered upstream response headers to clients.
@@ -107,6 +105,6 @@ Several external URLs appear in OMC source files because OMC manages CPA configu
 
 - **CPA model catalogs (`models.router-for.me`)**: `https://models.router-for.me/models.json`, `https://models.router-for.me/codex_client_models.json`, and `https://models.router-for.me/devin_models.json` appear in `apps/web/src/shared/types/configSchema.ts` only as field placeholders for CPA's `models.catalog`, `models.codex-catalog`, and `models.devin-catalog` settings. Clicking **Refresh catalogs** in Model Square (`internal/api/model_square_refresh.go`, `internal/cpa/management/client_model_definitions.go`) invokes CPA (`POST /v8/management/routing/model-definitions/refresh`), and CPA fetches those catalogs.
 - **OMC-Community plugin registry (`raw.githubusercontent.com`)**: `https://raw.githubusercontent.com/omc-community/omc-plugins/main/registry.json` (`internal/pluginregistry/registry.go`) is reconciled into CPA's `plugins.store-sources` (`internal/api/management_plugin_source.go`) while the OMC-Community plugin source toggle is enabled. CPA downloads the registry and plugin packages; OMC's scheduled and manual plugin-update checks (`internal/api/management_plugins.go`) query CPA's management API only.
-- **Provider OAuth quota and subscription endpoints**: Upstream URLs allowlisted in `internal/quota/service.go`, `internal/quota/devin.go`, and `internal/quota/google_ultra.go` (`chatgpt.com`, `api.anthropic.com`, `daily-cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.sandbox.googleapis.com`, `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, `api.kimi.com`, `api.kimi.ai`, `cli-chat-proxy.grok.com`, `api.x.ai`, `api.meta.ai`, `server.codeium.com`) are dispatched through CPA's `api-call` management endpoint so CPA executes them with its managed credentials.
+- **Provider OAuth quota and subscription endpoints**: Upstream URLs allowlisted in `internal/quota/service.go`, `internal/quota/devin.go`, and `internal/quota/google_ultra.go` (`chatgpt.com`, `api.anthropic.com`, `daily-cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.sandbox.googleapis.com`, `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com`, `api.kimi.com`, `api.kimi.ai`, `cli-chat-proxy.grok.com`, `api.x.ai`, `api.meta.ai`, `api.github.com`, `server.codeium.com`) are dispatched through CPA's `api-call` management endpoint so CPA executes them with its managed credentials.
 
 See [Updates](operate/updates.md) for outbound proxy routing across OMC, CPA, and the updater, and [Environment variables](reference/environment.md) for every environment toggle.

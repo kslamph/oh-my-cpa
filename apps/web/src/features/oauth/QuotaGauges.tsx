@@ -5,7 +5,7 @@ import type { QuotaMetric } from '../../shared/types/quota';
 import { useTokenDisplayStyle } from '../../shared/types/tokenDisplayContext';
 import { compactQuotaCapacity } from '../quota/quotaCapacity';
 import { QuotaCapacityButton, type QuotaCapacityOwner } from '../quota/QuotaCapacityButton';
-import { formatQuotaMetric, isUnusedFullCodexFiveHourWindow, quotaRemainingPercent, quotaRemainingText, quotaResetCountdown } from '../quota/quotaFormat';
+import { formatQuotaMetric, isUnusedFullCodexFiveHourWindow, quotaRemainingPercent, quotaRemainingText, quotaResetCountdown, quotaWindowDescription } from '../quota/quotaFormat';
 import { QUOTA_LOW_PERCENT, quotaRemainingStroke } from '../quota/quotaThresholds';
 import { packQuotaLines, quotaDetailWindowFullName, quotaReadingName, type QuotaLine, type QuotaLineCell } from './credentialSections';
 import styles from './QuotaGauges.module.css';
@@ -16,9 +16,11 @@ import styles from './QuotaGauges.module.css';
  * place on every credential. Further limits follow two to a line, and a limit left alone draws
  * across both tracks as one long bar.
  */
-export function QuotaLines({ lines, provider, observedAtMS, isMuted, isRefreshing = false, nowMS, owner }: {
+export function QuotaLines({ lines, provider, providerName, observedAtMS, isMuted, isRefreshing = false, nowMS, owner }: {
   lines: QuotaLine[];
   provider: string;
+  /** The heading the credential is listed under, which a reading need not repeat. */
+  providerName?: string;
   observedAtMS?: number;
   isMuted: boolean;
   /** A live read of this credential is out; its bars breathe until the reading lands. */
@@ -37,7 +39,7 @@ export function QuotaLines({ lines, provider, observedAtMS, isMuted, isRefreshin
           siblings={allWindows}
           // Every reading names itself, so "5 hours Gemini" and "Weekly Gemini 4 Argon" cannot be
           // mistaken for each other without a header to read them by.
-          name={quotaReadingName(line, cell, t)}
+          name={quotaReadingName(line, cell, t, { key: provider, heading: providerName })}
           provider={provider}
           observedAtMS={observedAtMS}
           isMuted={isMuted}
@@ -74,7 +76,8 @@ function QuotaReading({ cell, siblings, name, provider, observedAtMS, isMuted, n
   const forecastLabel = owner ? compactQuotaCapacity(window, tokenStyle, t) : null;
   const hasForecast = Boolean(forecastLabel);
   const hasDialogEvidence = Boolean(owner && (hasForecast || window.usage || window.capacity_unavailable));
-  const detailsLabel = forecastLabel ?? window.description;
+  const description = quotaWindowDescription(window, t);
+  const detailsLabel = forecastLabel ?? description;
   const accessibleName = quotaDetailWindowFullName(window, t, siblings);
   return (
     <div
@@ -90,17 +93,19 @@ function QuotaReading({ cell, siblings, name, provider, observedAtMS, isMuted, n
       <div className={styles.reading} role="group" aria-label={accessibleName}>
         <span className={styles.name} data-tip={name} data-tip-overflow="">{name}</span>
         <span className={styles.value}>
-          <span className={styles['value-prefix']}>{t('omc.quota_remaining_prefix')}</span>
+          {!window.unlimited && <span className={styles['value-prefix']}>{t('omc.quota_remaining_prefix')}</span>}
           {/* The bar carries the tone; the figure takes it only once the window is nearly spent. */}
-          <b style={remaining != null && remaining < QUOTA_LOW_PERCENT ? { color: quotaRemainingStroke(remaining) } : undefined}>{quotaRemainingText(window)}</b>
+          <b style={!isMuted && !window.unlimited && remaining != null && remaining < QUOTA_LOW_PERCENT ? { color: quotaRemainingStroke(remaining) } : undefined}>
+            {window.unlimited ? t('quota.credits_unlimited') : quotaRemainingText(window)}
+          </b>
         </span>
-        <Meter className={styles.bar} value={remaining ?? 0} color={quotaRemainingStroke(remaining)} label={remaining == null ? undefined : accessibleName} />
+        {!window.unlimited && <Meter className={styles.bar} value={remaining ?? 0} color={quotaRemainingStroke(remaining)} label={remaining == null ? undefined : accessibleName} />}
         {hasDialogEvidence && owner ? (
           <span className={styles.estimate}>
             <QuotaCapacityButton owner={owner} window={window} windows={siblings} hasTrigger={hasForecast}>
               {forecastLabel}
             </QuotaCapacityButton>
-            {!hasForecast && window.description}
+            {!hasForecast && description}
           </span>
         ) : detailsLabel ? (
           <span className={styles.estimate}>{detailsLabel}</span>

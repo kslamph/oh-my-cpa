@@ -183,7 +183,7 @@ export const OmcSettingsPage: React.FC = () => {
   const isPreviewingOtherMode = previewMode !== undefined && previewMode !== resolveModePreference(modePreference, systemMode);
 
   return (
-    <div className="terminal-page omc-settings-page">
+    <div className="terminal-page is-form omc-settings-page">
       <PageHeader title={t('omc.title')} />
 
       <SettingsGroup title={t('omc.section_display')}>

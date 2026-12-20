@@ -249,7 +249,7 @@ function mountFleet(layout: 'list' | 'cards' = 'list') {
 
 const attentionOf = (testId: string) => within(screen.getByTestId(testId)).queryByTestId('oauth-provider-attention')?.getAttribute('aria-label') ?? null;
 
-it.each(['list', 'cards'] as const)('marks each credential\'s warmup as an icon tag in the %s view without touching its health', async (layout) => {
+it.each(['list', 'cards'] as const)('marks each credential\'s warmup in the %s view and says a failure in words without touching its health', async (layout) => {
   const fleet = mountFleet(layout);
   try {
     await waitFor(() => expect(fleet.badgeOf('bravo.json')?.getAttribute('data-warmup-state')).toBe('failed'));
@@ -259,21 +259,34 @@ it.each(['list', 'cards'] as const)('marks each credential\'s warmup as an icon 
     expect(alphaBadge.getAttribute('data-warmup-state')).toBe('enabled');
     expect(alphaBadge.className).toContain('tag');
     expect(alphaBadge.className).toContain('is-icon-only');
-    expect(alphaBadge.className).toContain('is-success');
     expect(alphaBadge.textContent).toBe('');
     expect(alphaBadge.getAttribute('aria-label')).toContain('Warmup (2)');
-    expect(bravoBadge.className).toContain('is-danger');
     expect(bravoBadge.getAttribute('aria-label')).toContain('Warmup failed');
     // A paused task's old failure is history: the credential reads paused and flags nothing.
     expect(charlieBadge.getAttribute('data-warmup-state')).toBe('paused');
     expect(charlieBadge.getAttribute('aria-label')).toContain('Warmup paused');
     expect(fleet.badgeOf('delta.json')).toBeNull();
+    // The marks never change with what went wrong: the failure is the credential's notice, and only its own.
+    const notices = screen.getAllByTestId('oauth-credential-notice');
+    expect(notices.map((notice) => notice.textContent)).toEqual(['Warmup failed']);
+    expect(within(bravoBadge.closest<HTMLElement>('[data-testid="oauth-credential-record"]')!).getByTestId('oauth-credential-notice')).toBe(notices[0]);
     // Keyboard focus / hover on the icon tag surfaces its warmup TipCard readout.
     fireEvent.keyDown(document, { key: 'Tab' });
     act(() => alphaBadge.focus());
     const okTip = await screen.findByRole('tooltip');
     expect(okTip.textContent).toContain('Warmup (2)');
-    expect(okTip.querySelector('.text-success')?.textContent).toContain('Succeeded');
+    expect(okTip.className).toContain('max-w-[min(420px,calc(100vw-24px))]');
+    const okValue = okTip.querySelector('.text-success');
+    expect(okValue?.textContent).toContain('Succeeded');
+    // Warmup status/timestamp values stay on one line while long trigger labels shrink/truncate if tight.
+    expect(okValue?.className).toContain('whitespace-nowrap');
+    expect(okValue?.className).not.toContain('overflow-wrap:anywhere');
+    expect(okValue?.parentElement?.className).toContain('shrink-0');
+    const okLabelWrap = okValue?.parentElement?.previousElementSibling;
+    expect(okLabelWrap?.className).toContain('min-w-0');
+    expect(okLabelWrap?.className).not.toContain('shrink-0');
+    expect(okLabelWrap?.firstElementChild?.className).toContain('min-w-0');
+    expect(okLabelWrap?.firstElementChild?.className).not.toContain('max-w-[196px]');
     expect(okTip.innerHTML).not.toContain('--trend-up');
     act(() => alphaBadge.blur());
     act(() => bravoBadge.focus());
@@ -289,6 +302,11 @@ it.each(['list', 'cards'] as const)('marks each credential\'s warmup as an icon 
     expect(attentionOf('oauth-provider-all')).toBe('1 need attention, 1 warmup issue');
     expect(attentionOf('oauth-provider-codex')).toBe('1 warmup issue');
     expect(attentionOf('oauth-provider-claude')).toBe('1 need attention');
+    // A notice outside the health verdicts is still findable: the filter lists the ones in scope.
+    fireEvent.click(screen.getByTestId('oauth-filter-toggle'));
+    fireEvent.click(await screen.findByRole('combobox', { name: 'Notice' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Warmup issue (1)' }));
+    await waitFor(() => expect(screen.getAllByTestId('oauth-credential-record').map((record) => record.getAttribute('data-file-name'))).toEqual(['bravo.json']));
   } finally {
     fleet.unmount();
   }

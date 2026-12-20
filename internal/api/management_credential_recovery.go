@@ -124,6 +124,12 @@ func (h *Handler) verifyManagementAuthFile(writer http.ResponseWriter, request *
 // derived from context.WithoutCancel so it neither inherits an early client
 // disconnect nor starves http.Server.WriteTimeout on the completed 200 response.
 func (h *Handler) refreshQuotaAfterVerify(request *http.Request, file management.AuthFile, timeout time.Duration) {
+	provider := quota.DetectProvider(file.Type, file.Provider)
+	// Verifying inference does not request access to the stored GitHub OAuth token.
+	// Plugin-hosted Copilot credentials read via CPA's plugin endpoint instead.
+	if provider == "copilot" && !quota.IsPluginQuotaFile(file) {
+		return
+	}
 	authIndex := strings.TrimSpace(file.AuthIndex)
 	if authIndex == "" || file.Disabled || timeout <= 0 || !quota.CapabilitiesForFile(file).RefreshSupported {
 		return
@@ -135,7 +141,13 @@ func (h *Handler) refreshQuotaAfterVerify(request *http.Request, file management
 	if err != nil || client == nil {
 		return
 	}
-	isMeta := quota.DetectProvider(file.Type, file.Provider) == "meta"
+	route := h.resolvePluginQuotaRoute(refreshCtx, client.Plugins, file)
+	// Verifying inference does not request access to the stored GitHub OAuth token.
+	// Only Copilot credentials resolving to an active CPA quota plugin refresh here.
+	if provider == "copilot" && (!route.IsPlugin || route.Err != nil) {
+		return
+	}
+	isMeta := provider == "meta"
 	if isMeta {
 		// Meta's quota read can mint a key; keep its fail-closed audit gate.
 		if err := h.recordAudit(auditReq, "quota.refresh", "quota", authIndex, "attempt", map[string]any{
@@ -145,11 +157,8 @@ func (h *Handler) refreshQuotaAfterVerify(request *http.Request, file management
 			return
 		}
 	}
-	prior := h.loadPriorNormalizedQuota(refreshCtx, authIndex)
-	refreshed, err := h.refreshQuotaReadingWithoutCooldownRelease(refreshCtx, h.newQuotaService(client), file, prior)
-	if err == nil && refreshed != nil && !refreshed.IsDeferred {
-		_ = h.persistNormalizedQuotaSnapshotForFile(refreshCtx, file, refreshed)
-	}
+	prior := h.loadPriorNormalizedQuota(refreshCtx, file)
+	refreshed, err := h.refreshQuotaReadingWithoutCooldownReleaseAndRoute(refreshCtx, h.newQuotaService(client), file, prior, &route)
 	if isMeta {
 		outcome := "success"
 		details := map[string]any{}
@@ -161,6 +170,13 @@ func (h *Handler) refreshQuotaAfterVerify(request *http.Request, file management
 		}
 		outcomeCtx, outcomeCancel := context.WithTimeout(context.WithoutCancel(request.Context()), verifyPostRefreshAuditTimeout)
 		defer outcomeCancel()
-		_ = h.recordAudit(request.WithContext(outcomeCtx), "quota.refresh", "quota", authIndex, outcome, details)
+		if auditErr := h.recordAudit(request.WithContext(outcomeCtx), "quota.refresh", "quota", authIndex, outcome, details); auditErr != nil {
+			// Skip persisting the unaudited Meta reading without failing the
+			// already-completed inference verification response.
+			return
+		}
+	}
+	if err == nil && refreshed != nil && !refreshed.IsDeferred {
+		_ = h.persistNormalizedQuotaSnapshotForFile(refreshCtx, file, refreshed)
 	}
 }

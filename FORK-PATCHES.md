@@ -181,3 +181,10 @@ The first deploy of a build that contains migration 082 (v0.4.26 and later) need
 - Merged upstream `v0.4.31` (`f5b21f1b`) into `sync/v0.4.30` (`8a31dcd0`) with zero conflicts (10 overlapping files auto-merged and semantically verified; `docs/openapi/swagger.json` regenerated via `pnpm openapi:generate`).
 - No new database migrations (stays at schema 82); upstream #1047 (file-backed API-key plugin credential profiles) landed upstream.
 - Carries O1, O2, O3, O4, O5, O8, O9, O10, and the `enterprise-certificate-proxy v0.3.22` pin (upstream still pins `v0.3.21`).
+
+## v0.5.0 sync state (branch `sync/v0.5.0`)
+- Merged upstream `v0.5.0` (`2adc343b`) into `sync/v0.4.31` (`37080700`). Upstream retires `/v0/management` reads and requires CPA v8.1.29+; the CPA `custom` branch base (v8.1.31) satisfies this.
+- Conflicts (11): the six `config.ts` locales and `zh-Hant/logs.ts` keep O1's keys beside upstream's wording; `client_providers.go` keeps O1's block and accepts upstream's deletion of `OpenAICompatibilityResponse`; `state_coordinator.go` keeps upstream's `RoutingSettings`, drops the retired `RuntimeRevision`, and keeps O1's `ClientKeyModelAccess` fields; `management_providers_test.go` keeps the O10 `api-call` case beside upstream's `/v0/management/` 404; `QuotaResetCards.tsx` re-lands O3's plugin groups on upstream's #1093 structure (plugin cards now use the `limit`/`credit` classes).
+- Semantic fixes beyond textual conflicts: O2's skip guard now follows the read's resolved `route.IsPlugin` (upstream renamed `isPluginQuotaFile` to the exported, refined `IsPluginQuotaFile`); the plugin reset-cards golden gains upstream's window `group` field; the O1 write test expects the v8 `config.yaml` read.
+- No new database migrations upstream (schema stays at fork 82; no O8 re-verification beyond the merge). `docs/openapi/swagger.json` regenerated.
+- Re-check when dropping: O1, O2, O3, O4, O5, O8, O9 and O10 are still absent upstream; the enterprise-certificate-proxy v0.3.22 pin is still needed.

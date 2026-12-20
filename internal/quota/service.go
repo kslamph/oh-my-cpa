@@ -1,14 +1,17 @@
 package quota
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +34,7 @@ const (
 	AntigravityQuotaURLCloud   = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
 	AntigravitySubscriptionURL = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
 	MetaUsageURL               = "https://api.meta.ai/muse-code/key"
+	CopilotUsageURL            = "https://api.github.com/copilot_internal/user"
 	XaiSubscriptionURL         = "https://cli-chat-proxy.grok.com/v1/user?include=subscription"
 	XaiSettingsURL             = "https://cli-chat-proxy.grok.com/v1/settings"
 	KimiUsageURL               = "https://api.kimi.com/coding/v1/usages"
@@ -52,7 +56,7 @@ const (
 // versions follow the stable fallbacks CPA itself sends when it cannot reach the
 // vendors' update channels, so they move with each CPA baseline.
 const (
-	CodexUserAgent = "codex-tui/0.149.1 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.149.1)"
+	CodexUserAgent = "codex-tui/0.178.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.178.0)"
 	// Anthropic's reset-grant program answers by client: a request without a
 	// Claude Code identity gets eligible=false ("surface"), and one below the
 	// version floor gets "cli_version", each with an empty grant list. Keep this
@@ -67,6 +71,7 @@ const (
 	XaiGrokClientVersion = "1.0.46"
 	XaiGrokUserAgent     = "grok-pager/" + XaiGrokClientVersion + " grok-shell/" + XaiGrokClientVersion + " (macos; aarch64)"
 	XaiPaidHealthModel   = "grok-4.5"
+	CopilotUserAgent     = "copilot/1.0.114"
 )
 
 // AllowedURLPrefixes strictly limits which upstream domains and endpoints may be called via CPA api-call.
@@ -84,6 +89,7 @@ var AllowedURLPrefixes = []string{
 	"https://api.x.ai/v1/",
 	DevinSeatStatusURL,
 	MetaUsageURL,
+	CopilotUsageURL,
 	AntigravitySubscriptionURL,
 	"https://cli-chat-proxy.grok.com/v1/user",
 	XaiSettingsURL,
@@ -143,6 +149,265 @@ type CPAClient interface {
 	Plugins(ctx context.Context) ([]management.PluginItem, error)
 	FetchPluginQuota(ctx context.Context, pluginID, authIndex string) (json.RawMessage, error)
 	ConfigView(ctx context.Context) (map[string]any, management.ResponseMeta, error)
+}
+
+type credentialDownloader interface {
+	DownloadAuthFile(context.Context, string) ([]byte, management.ResponseMeta, error)
+}
+
+type credentialUserAgentReader interface {
+	CredentialUserAgentForFile(context.Context, management.AuthFile) (string, error)
+}
+
+func hasStoredQuotaCredential(file management.AuthFile) bool {
+	return !file.RuntimeOnly && strings.TrimSpace(file.Name) != "" && strings.TrimSpace(file.AuthIndex) != ""
+}
+
+func normalizeOptionalJSONRaw(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	return string(trimmed)
+}
+
+func jsonStringOrInt(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(trimmed, &text) == nil {
+		return strings.TrimSpace(text)
+	}
+	var number int64
+	if json.Unmarshal(trimmed, &number) == nil {
+		return strconv.FormatInt(number, 10)
+	}
+	return ""
+}
+
+func copilotFilenameAccountID(name string) (string, bool) {
+	base := strings.TrimSpace(name)
+	if idx := strings.LastIndexAny(base, "/\\"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	lower := strings.ToLower(base)
+	if !strings.HasPrefix(lower, "copilot-") || !strings.HasSuffix(lower, ".json") {
+		return "", false
+	}
+	digits := base[len("copilot-") : len(base)-len(".json")]
+	if digits == "" {
+		return "", false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	return digits, true
+}
+
+func sameQuotaCredentialInstance(expected, live management.AuthFile) bool {
+	if live.Disabled || live.RuntimeOnly {
+		return false
+	}
+	if strings.TrimSpace(live.AuthIndex) != strings.TrimSpace(expected.AuthIndex) ||
+		strings.TrimSpace(live.Name) != strings.TrimSpace(expected.Name) ||
+		strings.TrimSpace(live.ID) != strings.TrimSpace(expected.ID) ||
+		DetectProvider(live.Type, live.Provider) != DetectProvider(expected.Type, expected.Provider) ||
+		!strings.EqualFold(strings.TrimSpace(live.Email), strings.TrimSpace(expected.Email)) ||
+		strings.TrimSpace(live.Account) != strings.TrimSpace(expected.Account) ||
+		strings.TrimSpace(live.Label) != strings.TrimSpace(expected.Label) {
+		return false
+	}
+	return normalizeOptionalJSONRaw(live.CreatedAt) == normalizeOptionalJSONRaw(expected.CreatedAt) &&
+		normalizeOptionalJSONRaw(live.UpdatedAt) == normalizeOptionalJSONRaw(expected.UpdatedAt) &&
+		normalizeOptionalJSONRaw(live.ModTime) == normalizeOptionalJSONRaw(expected.ModTime)
+}
+
+// sanitizedCauseError keeps the underlying cause inspectable via errors.Is /
+// errors.As (such as context.Canceled) while ensuring Error() only returns the
+// sanitized public message so applyReadFailure never leaks raw upstream text.
+type sanitizedCauseError struct {
+	message string
+	cause   error
+}
+
+func (e sanitizedCauseError) Error() string { return e.message }
+func (e sanitizedCauseError) Unwrap() error { return e.cause }
+
+// SameLivePluginQuotaCredential reports whether live still refers to the same
+// active plugin-hosted credential identity as expected. Cooled-down credentials
+// report Unavailable == true in CPA's listing and remain valid for quota reads;
+// callers that must exclude cooled-down credentials (such as warmup dispatch)
+// check live.Unavailable explicitly.
+func SameLivePluginQuotaCredential(expected, live management.AuthFile) bool {
+	if live.Disabled || live.RuntimeOnly != expected.RuntimeOnly {
+		return false
+	}
+	if !IsPluginQuotaFile(live) {
+		return false
+	}
+	if strings.TrimSpace(live.AuthIndex) != strings.TrimSpace(expected.AuthIndex) ||
+		strings.TrimSpace(live.Name) != strings.TrimSpace(expected.Name) ||
+		strings.TrimSpace(live.ID) != strings.TrimSpace(expected.ID) ||
+		DetectProvider(live.Type, live.Provider) != DetectProvider(expected.Type, expected.Provider) ||
+		!strings.EqualFold(strings.TrimSpace(live.Email), strings.TrimSpace(expected.Email)) ||
+		strings.TrimSpace(live.Account) != strings.TrimSpace(expected.Account) ||
+		strings.TrimSpace(live.Label) != strings.TrimSpace(expected.Label) ||
+		strings.TrimSpace(live.CodexChatgptAccountID()) != strings.TrimSpace(expected.CodexChatgptAccountID()) ||
+		strings.TrimSpace(live.QuotaPluginID) != strings.TrimSpace(expected.QuotaPluginID) ||
+		strings.TrimSpace(live.QuotaProvider) != strings.TrimSpace(expected.QuotaProvider) ||
+		normalizeOptionalJSONRaw(live.QuotaProbe) != normalizeOptionalJSONRaw(expected.QuotaProbe) {
+		return false
+	}
+	return normalizeOptionalJSONRaw(live.CreatedAt) == normalizeOptionalJSONRaw(expected.CreatedAt) &&
+		normalizeOptionalJSONRaw(live.UpdatedAt) == normalizeOptionalJSONRaw(expected.UpdatedAt) &&
+		normalizeOptionalJSONRaw(live.ModTime) == normalizeOptionalJSONRaw(expected.ModTime)
+}
+
+// VerifyLivePluginQuotaCredential re-fetches CPA's live credential listing and
+// confirms that expected is still the unique, active, unmodified plugin-hosted
+// credential at its auth_index.
+func VerifyLivePluginQuotaCredential(ctx context.Context, list func(context.Context) (management.AuthFilesResponse, error), expected management.AuthFile) (*management.AuthFile, error) {
+	targetIndex := strings.TrimSpace(expected.AuthIndex)
+	if targetIndex == "" || list == nil {
+		return nil, errors.New("plugin quota credential changed during refresh")
+	}
+	filesResp, err := list(ctx)
+	if err != nil {
+		return nil, sanitizedCauseError{
+			message: "plugin quota credential verification failed",
+			cause:   err,
+		}
+	}
+	var matched *management.AuthFile
+	matches := 0
+	for i := range filesResp.Files {
+		candidate := filesResp.Files[i]
+		if strings.TrimSpace(candidate.AuthIndex) != targetIndex {
+			continue
+		}
+		matches++
+		if matches == 1 {
+			c := candidate
+			matched = &c
+		}
+	}
+	if matches != 1 || matched == nil || !SameLivePluginQuotaCredential(expected, *matched) {
+		return nil, errors.New("plugin quota credential changed during refresh")
+	}
+	return matched, nil
+}
+
+func (s *Service) verifyLiveQuotaCredential(ctx context.Context, file management.AuthFile, provider string) error {
+	targetIndex := strings.TrimSpace(file.AuthIndex)
+	if targetIndex == "" || s.client == nil {
+		return fmt.Errorf("%s quota credential changed during refresh", provider)
+	}
+	filesResp, err := s.client.AuthFiles(ctx)
+	if err != nil {
+		return sanitizedCauseError{
+			message: fmt.Sprintf("%s quota credential verification failed", provider),
+			cause:   err,
+		}
+	}
+	var matched *management.AuthFile
+	matches := 0
+	for i := range filesResp.Files {
+		candidate := filesResp.Files[i]
+		if strings.TrimSpace(candidate.AuthIndex) != targetIndex {
+			continue
+		}
+		matches++
+		if matches == 1 {
+			c := candidate
+			matched = &c
+		}
+	}
+	if matches != 1 || matched == nil || !sameQuotaCredentialInstance(file, *matched) {
+		return fmt.Errorf("%s quota credential changed during refresh", provider)
+	}
+	return nil
+}
+
+// Meta and built-in Copilot require a stored token distinct from CPA's inference
+// token. CPA's /v8/management/credentials/download addresses files only by name
+// (not by runtime auth_index or an immutable revision/ETag), and stored auth JSON
+// files do not embed runtime auth_index. Re-verify the live CPA listing entry
+// after download, bind downloaded type/email/Copilot identity fields against the
+// listing, decode only the requested fields, and keep sensitive errors out of
+// snapshots.
+func (s *Service) readQuotaCredential(ctx context.Context, file management.AuthFile, provider string, dst any) error {
+	if !hasStoredQuotaCredential(file) {
+		return fmt.Errorf("%s quota requires a stored credential file and auth index", provider)
+	}
+	downloader, ok := s.client.(credentialDownloader)
+	if !ok {
+		return fmt.Errorf("%s quota credential download is unavailable", provider)
+	}
+	raw, _, err := downloader.DownloadAuthFile(ctx, file.Name)
+	if err != nil {
+		return sanitizedCauseError{
+			message: fmt.Sprintf("%s quota credential download failed", provider),
+			cause:   err,
+		}
+	}
+	defer clear(raw)
+	if err := s.verifyLiveQuotaCredential(ctx, file, provider); err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("invalid %s quota credential file", provider)
+	}
+	var meta struct {
+		Type      string          `json:"type"`
+		Email     string          `json:"email"`
+		Username  string          `json:"username"`
+		AccountID json.RawMessage `json:"account_id"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	if err := decoder.Decode(&meta); err != nil {
+		return fmt.Errorf("invalid %s quota credential file", provider)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("invalid %s quota credential file", provider)
+	}
+	expectedProvider := DetectProvider(provider, "")
+	if strings.TrimSpace(meta.Type) == "" || DetectProvider(meta.Type, "") != expectedProvider {
+		return fmt.Errorf("%s quota credential type mismatch", provider)
+	}
+	fileEmail := strings.TrimSpace(file.Email)
+	downloadedEmail := strings.TrimSpace(meta.Email)
+	if fileEmail != "" && downloadedEmail != "" && !strings.EqualFold(fileEmail, downloadedEmail) {
+		return fmt.Errorf("%s quota credential identity mismatch", provider)
+	}
+	if fileEmail == "" && downloadedEmail != "" {
+		if fileAccount := strings.TrimSpace(file.Account); strings.Contains(fileAccount, "@") && !strings.EqualFold(fileAccount, downloadedEmail) {
+			return fmt.Errorf("%s quota credential identity mismatch", provider)
+		}
+	}
+	if expectedProvider == "copilot" {
+		// Label is not user-editable in OMC (management_auth_file_fields.go); CPA
+		// projects Copilot's stored username onto file.Label.
+		if fileLabel := strings.TrimSpace(file.Label); fileLabel != "" {
+			if downloadedUsername := strings.TrimSpace(meta.Username); downloadedUsername != "" && !strings.EqualFold(fileLabel, downloadedUsername) {
+				return fmt.Errorf("%s quota credential identity mismatch", provider)
+			}
+		}
+		if downloadedAccountID := jsonStringOrInt(meta.AccountID); downloadedAccountID != "" {
+			if expectedID, ok := copilotFilenameAccountID(file.Name); ok && expectedID != downloadedAccountID {
+				return fmt.Errorf("%s quota credential identity mismatch", provider)
+			}
+		}
+	}
+	if json.Unmarshal(trimmed, dst) != nil {
+		return fmt.Errorf("invalid %s quota credential file", provider)
+	}
+	return nil
 }
 
 // DefaultClaudeResetGrantsDelay spaces the supplementary Claude reset-grants
@@ -206,6 +471,8 @@ func DetectProvider(fileType, provider string) string {
 	switch {
 	case t == "antigravity" || p == "antigravity":
 		return "antigravity"
+	case t == "copilot" || p == "copilot":
+		return "copilot"
 	case strings.Contains(t, "codex") || strings.Contains(p, "codex") || strings.Contains(t, "chatgpt"):
 		return "codex"
 	case strings.Contains(t, "claude") || strings.Contains(p, "claude") || strings.Contains(t, "anthropic") || strings.Contains(p, "anthropic"):
@@ -241,19 +508,25 @@ func DetectProvider(fileType, provider string) string {
 // cannot tell them apart either. That trade-off is pre-existing quota-detection
 // behaviour, not something the auto-pause capability should out-guess.
 func CapabilitiesForFile(file management.AuthFile) QuotaCapabilities {
-	if isPluginQuotaFile(file) {
+	if IsPluginQuotaFile(file) {
 		return pluginQuotaCapabilities()
 	}
-	return CapabilitiesForProvider(DetectProvider(file.Type, file.Provider))
+	provider := DetectProvider(file.Type, file.Provider)
+	caps := CapabilitiesForProvider(provider)
+	if provider == "copilot" {
+		caps.RefreshSupported = hasStoredQuotaCredential(file)
+	}
+	return caps
 }
 
 // CapabilitiesForProvider returns supported operations for a provider.
 //
-// Auto-pause is offered to every provider whose quota is read as one account-wide
-// five-hour or weekly window, because then disabling the credential is a faithful
-// expression of that window: Codex, Claude, Kimi, xAI, Devin and Meta all publish it,
-// and EvaluateAutoPause decides per reading which of their windows gates -- by the kind
-// the provider declares, or by the stated length when it declares only a duration.
+// Auto-pause is offered to every provider whose quota is read as an account-wide
+// five-hour, weekly, or monthly window, because then disabling the credential is a
+// faithful expression of that window: Codex, Claude, Kimi, xAI, Devin, Meta, and
+// Google AI Ultra all publish one, and EvaluateAutoPause decides per reading which
+// of their windows gates -- by the kind the provider declares, or by the stated
+// length when it declares only a duration.
 // Antigravity is excluded: it publishes one pool per model group, so a threshold reached
 // by one pool says nothing about the models another pool still serves, and CPA offers no
 // per-model or per-pool scheduling write (its provider-wide `oauth.excluded-models` list
@@ -269,14 +542,14 @@ func CapabilitiesForProvider(provider string) QuotaCapabilities {
 			ResetCreditSupported:   true,
 			AutoPauseSupported:     true,
 		}
-	case "claude", "kimi", "xai", "devin", "meta":
+	case "claude", "kimi", "xai", "devin", "meta", "google-ultra":
 		return QuotaCapabilities{
 			RefreshSupported:       true,
 			ClearCooldownSupported: true,
 			ResetCreditSupported:   false,
 			AutoPauseSupported:     true,
 		}
-	case "antigravity", "google-ultra":
+	case "antigravity", "copilot":
 		return QuotaCapabilities{
 			RefreshSupported:       true,
 			ClearCooldownSupported: true,
@@ -446,19 +719,38 @@ func (s *Service) RefreshCredentialQuotaWith(ctx context.Context, file managemen
 	var claudePlanOnFailure *QuotaPlan
 
 	// Plugin-provided credentials resolve through the installed plugin list
-	// rather than the built-in readers below; built-ins win even when a plugin
-	// also advertises quota for the same provider.
-	if isPluginQuotaFile(file) {
-		pluginID, err := s.pluginQuotaTarget(ctx, file)
-		if err != nil {
-			fetchErr = err
+	// rather than the built-in readers below; built-ins listed in
+	// builtInQuotaProviders win even when a plugin also advertises quota.
+	var route PluginQuotaRoute
+	if options.ResolvedPluginRoute != nil {
+		route = *options.ResolvedPluginRoute
+	} else {
+		var listPlugins func(context.Context) ([]management.PluginItem, error)
+		if s.client != nil {
+			listPlugins = s.client.Plugins
+		}
+		route = ResolvePluginQuotaRoute(ctx, listPlugins, file)
+	}
+	if route.IsPlugin {
+		if route.Err != nil {
+			fetchErr = route.Err
+		} else if pluginID := strings.TrimSpace(route.PluginID); pluginID == "" {
+			fetchErr = errors.New("credential does not resolve to an enabled quota plugin")
 		} else if windows, plan, err := s.fetchPluginQuota(ctx, pluginID, authIndex, nowMS); err != nil {
 			fetchErr = err
+		} else if _, err := VerifyLivePluginQuotaCredential(ctx, s.client.AuthFiles, file); err != nil {
+			fetchErr = err
+			prior = nil
+			result.Plan = nil
+			result.Windows = nil
 		} else {
 			result.Windows = windows
 			result.Plan = plan
 		}
 	} else {
+		if stdProvider == "copilot" {
+			result.Capabilities.RefreshSupported = hasStoredQuotaCredential(file)
+		}
 		switch stdProvider {
 		case "codex":
 			plan, windows, credits, err := s.fetchCodexQuota(ctx, file, nowMS)
@@ -550,6 +842,9 @@ func (s *Service) RefreshCredentialQuotaWith(ctx context.Context, file managemen
 				result.Windows = windows
 			}
 
+		case "copilot":
+			result.Windows, fetchErr = s.fetchCopilotQuota(ctx, file)
+
 		case "meta":
 			plan, windows, err := s.fetchMetaQuota(ctx, file, nowMS)
 			if err != nil {
@@ -622,7 +917,7 @@ func (s *Service) RefreshCredentialQuotaWith(ctx context.Context, file managemen
 		result.WarmupEvidence = s.warmupEvidence
 		// Plugin credentials report to CPA's routing inside CPA's own quota fetch; the
 		// providers read here through the api-call proxy never reach it otherwise.
-		if !isPluginQuotaFile(file) {
+		if !route.IsPlugin {
 			s.reportObservation(ctx, stdProvider, authIndex, result.Windows)
 		}
 	}
@@ -630,18 +925,75 @@ func (s *Service) RefreshCredentialQuotaWith(ctx context.Context, file managemen
 	return result, nil
 }
 
-func (s *Service) fetchCodexQuota(ctx context.Context, file management.AuthFile, nowMS int64) (*QuotaPlan, []QuotaWindow, *CodexResetCreditsInfo, error) {
+// resolveCodexUserAgent returns the credential's configured User-Agent header
+// override when present, falling back to CodexUserAgent otherwise. Unlike Meta
+// and built-in Copilot, Codex authenticates through CPA's server-side $TOKEN$
+// placeholder and never reads or transmits secret tokens from the file; it
+// reuses the non-secret watermark-cached catalog metadata projection (the same
+// path model-alias discovery uses) and zeroes downloaded bytes immediately.
+// Only caller context cancellation aborts the read; non-context download
+// failures (such as demo mode 403 or missing mock routes) degrade to
+// CodexUserAgent without caching the failure.
+func (s *Service) resolveCodexUserAgent(ctx context.Context, file management.AuthFile) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if s.client == nil || file.RuntimeOnly || strings.TrimSpace(file.Name) == "" {
+		return CodexUserAgent, nil
+	}
+	var (
+		ua  string
+		err error
+	)
+	switch client := s.client.(type) {
+	case credentialUserAgentReader:
+		ua, err = client.CredentialUserAgentForFile(ctx, file)
+	case credentialDownloader:
+		var raw []byte
+		raw, _, err = client.DownloadAuthFile(ctx, file.Name)
+		defer clear(raw)
+		if err == nil {
+			ua = management.ExtractAuthFileUserAgent(raw)
+		}
+	default:
+		return CodexUserAgent, nil
+	}
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		return CodexUserAgent, nil
+	}
+	if ua = strings.TrimSpace(ua); ua != "" {
+		return ua, nil
+	}
+	return CodexUserAgent, nil
+}
+
+func (s *Service) codexRequestHeaders(ctx context.Context, file management.AuthFile) (map[string]string, error) {
+	ua, err := s.resolveCodexUserAgent(ctx, file)
+	if err != nil {
+		return nil, err
+	}
 	// CPA substitutes "Bearer $TOKEN$" with the stored OAuth access token
 	// for auth_index (see management.QuotaTokenPlaceholder). Without the
 	// marker CPA forwards the request with no credential and every OAuth
 	// refresh fails with 401.
 	headers := management.WithQuotaCredential(map[string]string{
 		"Content-Type": "application/json",
-		"User-Agent":   CodexUserAgent,
+		"User-Agent":   ua,
 		"Accept":       "application/json",
 	})
 	if accountID := resolveCodexAccountID(file); accountID != "" {
 		headers["Chatgpt-Account-Id"] = accountID
+	}
+	return headers, nil
+}
+
+func (s *Service) fetchCodexQuota(ctx context.Context, file management.AuthFile, nowMS int64) (*QuotaPlan, []QuotaWindow, *CodexResetCreditsInfo, error) {
+	headers, err := s.codexRequestHeaders(ctx, file)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	resp, err := s.SafeApiCall(ctx, file.AuthIndex, "GET", CodexUsageURL, headers, "")
@@ -753,9 +1105,16 @@ func (s *Service) fetchCodexResetCredits(ctx context.Context, file management.Au
 		"Originator":   "Codex Desktop",
 	}
 	for key, value := range headers {
-		if key != "Content-Type" {
-			creditsHeaders[key] = value
+		if strings.EqualFold(key, "Content-Type") {
+			continue
 		}
+		if strings.EqualFold(key, "User-Agent") {
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				creditsHeaders["User-Agent"] = trimmed
+			}
+			continue
+		}
+		creditsHeaders[key] = value
 	}
 
 	resp, err := s.SafeApiCall(ctx, file.AuthIndex, "GET", CodexResetCreditsURL, creditsHeaders, "")
@@ -1149,13 +1508,9 @@ func (s *Service) RedeemCodexCredit(ctx context.Context, file management.AuthFil
 		return "", errors.New("auth_index is required")
 	}
 	file.AuthIndex = authIndex
-	headers := management.WithQuotaCredential(map[string]string{
-		"Content-Type": "application/json",
-		"Accept":       "application/json",
-		"User-Agent":   CodexUserAgent,
-	})
-	if accountID := resolveCodexAccountID(file); accountID != "" {
-		headers["Chatgpt-Account-Id"] = accountID
+	headers, err := s.codexRequestHeaders(ctx, file)
+	if err != nil {
+		return "", fmt.Errorf("redeem codex credit: %w", err)
 	}
 
 	// Without credit_id, upstream may spend a later-expiring credit first.
@@ -1250,6 +1605,22 @@ func compareCreditInstant(left, right *int64) int {
 		return -1
 	}
 	return cmp.Compare(*left, *right)
+}
+
+// AuthFiles fetches the live CPA credential listing without caching so callers
+// can re-verify credential identity before applying sensitive post-read actions.
+func (s *Service) AuthFiles(ctx context.Context) (management.AuthFilesResponse, error) {
+	if s.client == nil {
+		return management.AuthFilesResponse{}, errors.New("CPA client is not configured")
+	}
+	return s.client.AuthFiles(ctx)
+}
+
+func (s *Service) Plugins(ctx context.Context) ([]management.PluginItem, error) {
+	if s.client == nil {
+		return nil, errors.New("CPA client is not configured")
+	}
+	return s.client.Plugins(ctx)
 }
 
 // ClearCPACooldown resets the CPA error cooldown for an auth_index.

@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useConfigDraft } from '../src/features/config/components/useConfigDraft';
 import { renderGroupPanel } from '../src/features/config/components/configSectionRenderers';
 import { ConfigDirtyBar } from '../src/features/config/components/ConfigDirtyBar';
+import { ConfigSaveDialog } from '../src/features/config/components/ConfigSaveDialog';
 import { ConfigOutline } from '../src/features/config/components/ConfigOutline';
 import { CONFIG_GROUPS } from '../src/shared/types/configSchema';
 import { getGoogleUltraPreset } from '../src/features/config/components/googleUltraPresets';
@@ -43,12 +44,12 @@ function ConfigPayloadDraft() {
   return <>
     {renderGroupPanel({ ...draft, doc: draft.docRef.current, configuredKeyCount: 0, navigate: () => {}, searchMatchedGroups: [], t }, group)}
     <output data-testid="payload-draft">{draft.rawYaml}</output>
+    <ConfigSaveDialog review={draft.saveReview} onCancel={draft.cancelSaveReview} />
     <ConfigDirtyBar
       isDirty={draft.isDirty}
       isSaving={draft.saveMutation.isPending}
       payloadIssuesCount={draft.blockingPayloadIssuesCount}
-      confirmDescription={draft.saveConfirmDescription}
-      onSave={draft.saveConfig}
+      onSave={draft.requestSaveConfirmation}
       onDiscard={draft.handleDiscardChanges}
     />
   </>;
@@ -82,7 +83,7 @@ function ConfigProviderMapDraft({ saveRef }: { saveRef: React.MutableRefObject<(
   const draft = useConfigDraft();
   const t = useT();
   const group = CONFIG_GROUPS.find((item) => item.id === 'grp_antigravity_behavior')!;
-  saveRef.current = draft.saveConfig;
+  saveRef.current = async () => draft.prepareSave()?.confirm();
   return <>
     {renderGroupPanel({ ...draft, doc: draft.docRef.current, configuredKeyCount: 0, navigate: () => {}, searchMatchedGroups: [], t }, group)}
     <output data-testid="provider-map-draft">{draft.rawYaml}</output>
@@ -334,10 +335,16 @@ describe('ConfigOutline', () => {
   });
 });
 
-function ConfigServiceDraft({ searchQuery = '' }: { searchQuery?: string }) {
+function ConfigServiceDraft({
+  searchQuery = '',
+  groupId = 'grp_service',
+}: {
+  searchQuery?: string;
+  groupId?: string;
+}) {
   const draft = useConfigDraft();
   const t = useT();
-  const serviceGroup = CONFIG_GROUPS.find((group) => group.id === 'grp_service')!;
+  const serviceGroup = CONFIG_GROUPS.find((group) => group.id === groupId)!;
   return (
     <div>
       <output data-testid="service-draft">{draft.rawYaml}</output>
@@ -355,6 +362,7 @@ function ConfigServiceDraft({ searchQuery = '' }: { searchQuery?: string }) {
         },
         serviceGroup,
       )}
+      <ConfigSaveDialog review={draft.saveReview} onCancel={draft.cancelSaveReview} />
       <ConfigDirtyBar
         isDirty={draft.isDirty}
         isSaving={draft.saveMutation.isPending}
@@ -362,12 +370,35 @@ function ConfigServiceDraft({ searchQuery = '' }: { searchQuery?: string }) {
         payloadIssuesCount={draft.blockingPayloadIssuesCount}
         validationError={draft.firstFieldErrorMessage}
         showErrorFeedback={draft.showErrorFeedback}
-        onSave={() => void draft.saveConfig()}
+        onSave={draft.requestSaveConfirmation}
         onDiscard={draft.handleDiscardChanges}
       />
     </div>
   );
 }
+
+async function confirmConfigSave() {
+  const review = await screen.findByRole('dialog');
+  fireEvent.click(within(review).getByRole('button', { name: 'Save' }));
+}
+
+it('reports YAML alias expansion errors without saving or discarding the visual draft', async () => {
+  const client = createTestQueryClient();
+  const patch = vi.spyOn(api, 'patchConfig');
+  client.setQueryData(['management-config'], {
+    ...TEST_SCALARS_STUB,
+    revision: 'rev-1',
+    safe_yaml: 'server:\n  port: 8317\nregion: &region east\nregions:\n' + '  - *region\n'.repeat(101),
+  });
+  renderWithOmc(<ConfigServiceDraft />, { client });
+  fireEvent.change(await screen.findByLabelText('Port'), { target: { value: '8318' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+  expect(await screen.findByText(/cannot resolve YAML aliases/i)).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByTestId('service-draft').textContent).toContain('port: 8318');
+  expect(patch).not.toHaveBeenCalled();
+});
 
 describe('ServerIdField configuration workflow', () => {
   it('validates nonzero hyphenated UUIDs before sending, supports regenerate and cancel, and renders CPA readback after save', async () => {
@@ -400,7 +431,7 @@ describe('ServerIdField configuration workflow', () => {
       expect(input.value).toBe(initialUUID);
 
       fireEvent.change(input, { target: { value: '00000000-0000-0000-0000-000000000000' } });
-      expect(screen.getByRole('alert').textContent).toContain('36-character nonzero hyphenated UUID');
+      expect(screen.getByRole('alert').textContent).toContain('36-character non-zero hyphenated UUID');
       expect(input.getAttribute('aria-invalid')).toBe('true');
       expect(screen.getByTestId('service-errors').textContent).toBe('true');
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -408,7 +439,7 @@ describe('ServerIdField configuration workflow', () => {
 
       // Clearing an existing server-id is also rejected so an empty/deleted write cannot reach CPA.
       fireEvent.change(input, { target: { value: '' } });
-      expect(screen.getByRole('alert').textContent).toContain('Enter a nonzero hyphenated UUID');
+      expect(screen.getByRole('alert').textContent).toContain('Enter a non-zero hyphenated UUID');
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
       expect(patchSpy).not.toHaveBeenCalled();
 
@@ -436,7 +467,7 @@ describe('ServerIdField configuration workflow', () => {
       expect(screen.getByTestId('service-errors').textContent).toBe('false');
 
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+      await confirmConfigSave();
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
       expect(patchSpy).toHaveBeenCalledWith(
@@ -537,7 +568,7 @@ describe('ServerIdField configuration workflow', () => {
       fireEvent.click(screen.getByTestId('cfg-server-id-edit'));
       fireEvent.change(screen.getByTestId('cfg-server-id-input'), { target: { value: idB } });
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+      await confirmConfigSave();
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
 
       // While the save of B is in flight, continue editing to C.
@@ -641,7 +672,7 @@ describe('thoughtSignatureTTL configuration workflow', () => {
       expect(screen.getByTestId('service-errors').textContent).toBe('false');
 
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+      await confirmConfigSave();
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
       expect(patchSpy).toHaveBeenNthCalledWith(
@@ -655,7 +686,7 @@ describe('thoughtSignatureTTL configuration workflow', () => {
       // Clearing a configured TTL emits a removal patch so CPA falls back to its 168h default.
       fireEvent.change(ttlInput, { target: { value: '' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+      await confirmConfigSave();
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
       expect(patchSpy).toHaveBeenNthCalledWith(
@@ -783,7 +814,7 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
 
       // Save writes only the modified kv-store leaves while preserving thought-signature-ttl.
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+      await confirmConfigSave();
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
       expect(patchSpy).toHaveBeenNthCalledWith(
@@ -805,7 +836,7 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       fireEvent.change(thresholdInput, { target: { value: '0' } });
 
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+      await confirmConfigSave();
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
       expect(patchSpy).toHaveBeenNthCalledWith(
@@ -826,7 +857,7 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       fireEvent.change(thresholdInput, { target: { value: '' } });
 
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+      await confirmConfigSave();
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(3));
       expect(patchSpy).toHaveBeenNthCalledWith(
@@ -917,7 +948,7 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
 
       fireEvent.change(portInput, { target: { value: '8318' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+      await confirmConfigSave();
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
       expect(patchSpy).toHaveBeenNthCalledWith(
@@ -931,7 +962,7 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       fireEvent.click(screen.getByRole('combobox', { name: 'Local KV sync mode' }));
       fireEvent.click(await screen.findByRole('option', { name: 'batch (coalesce concurrent fsyncs)' }));
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+      await confirmConfigSave();
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
       expect(await screen.findByText(/check whether CPA is updated to the latest version/)).toBeTruthy();
@@ -981,7 +1012,6 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       expect(screen.getByTestId('service-errors').textContent).toBe('true');
 
       fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-      expect(screen.queryByRole('alertdialog')).toBeNull();
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(patchSpy).not.toHaveBeenCalled();
 
@@ -1000,7 +1030,10 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       expect(screen.getByTestId('service-dirty').textContent).toBe('true');
 
       fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-      const confirmDelete = await screen.findByRole('alertdialog');
+      const confirmDelete = await screen.findByRole('dialog');
+      expect(confirmDelete.textContent).toContain('kv-store:');
+      expect(confirmDelete.querySelector('del code')?.textContent).toContain('ttl-refresh-threshold: 0.5');
+      expect(confirmDelete.querySelector('ins')).toBeNull();
       fireEvent.click(within(confirmDelete).getByRole('button', { name: 'Cancel' }));
       expect(patchSpy).not.toHaveBeenCalled();
 
@@ -1015,7 +1048,7 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       expect(screen.getByTestId('service-dirty').textContent).toBe('true');
       expect(screen.getByTestId('service-errors').textContent).toBe('true');
       fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
 
       // Typing a valid decimal/scientific literal clears the draft error and saves as a YAML number.
       fireEvent.change(thresholdInput, { target: { value: '.5' } });
@@ -1031,8 +1064,9 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       expect(screen.getByTestId('service-errors').textContent).toBe('false');
 
       fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-      const confirmScientific = await screen.findByRole('alertdialog');
-      fireEvent.click(within(confirmScientific).getByRole('button', { name: 'Confirm' }));
+      const confirmScientific = await screen.findByRole('dialog');
+      expect(confirmScientific.querySelector('ins code')?.textContent).toContain('ttl-refresh-threshold: 0.1');
+      fireEvent.click(within(confirmScientific).getByRole('button', { name: 'Save' }));
 
       await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
       expect(patchSpy).toHaveBeenCalledWith(
@@ -1095,6 +1129,59 @@ describe('Local KV sync mode, sync interval, and TTL refresh threshold workflows
       expect(document.getElementById('desc-kvStoreSyncMode')?.classList.contains('is-warn')).toBe(true);
       expect(screen.getByRole('button', { name: 'More info: Local KV sync mode' })).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'More info: Port' })).toBeNull();
+    } finally {
+      client.clear();
+    }
+  });
+
+  it('keeps Codex video reads caveats in InfoHint while off and surfaces an inline warning when enabled', async () => {
+    const initialYaml = 'server:\n  port: 8317\n';
+    const client = createTestQueryClient();
+    client.setQueryData(['management-config'], {
+      ...TEST_SCALARS_STUB,
+      revision: 'rev-1',
+      safe_yaml: initialYaml,
+      stored_layout: 'v8',
+    });
+
+    function SearchableNetworkFlagsDraft() {
+      const [query, setQuery] = React.useState('');
+      return (
+        <>
+          <input
+            aria-label="Filter config fields"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <ConfigServiceDraft groupId="grp_network_flags" searchQuery={query} />
+        </>
+      );
+    }
+
+    try {
+      renderWithOmc(<SearchableNetworkFlagsDraft />, { client, isStrict: true });
+      const toggle = await screen.findByRole('switch', { name: 'Codex video reads' });
+
+      // While off, protocol caveats live in InfoHint with no inline warning.
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      expect(document.getElementById('desc-codexVideo')).toBeNull();
+      expect(screen.getByRole('button', { name: 'More info: Codex video reads' })).toBeTruthy();
+
+      // Enabling the toggle reveals the recording-transfer warning visibly inline and binds aria-describedby.
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+      const warn = document.getElementById('desc-codexVideo');
+      expect(warn?.classList.contains('is-warn')).toBe(true);
+      expect(warn?.getAttribute('role')).toBe('status');
+      expect(warn?.textContent).toContain('selected direct Codex OAuth account');
+      expect(toggle.getAttribute('aria-describedby')).toBe('desc-codexVideo');
+
+      // Searching a description-only term ("MP4") while enabled shows both the matched hint and active warning.
+      fireEvent.change(screen.getByLabelText('Filter config fields'), { target: { value: 'MP4' } });
+      expect(document.getElementById('match-codexVideo')?.textContent).toContain('MP4');
+      expect(document.getElementById('desc-codexVideo')?.classList.contains('is-warn')).toBe(true);
+      expect(toggle.getAttribute('aria-describedby')).toBe('match-codexVideo desc-codexVideo');
+      expect(screen.queryByRole('button', { name: 'More info: Codex video reads' })).toBeNull();
     } finally {
       client.clear();
     }
@@ -1235,7 +1322,6 @@ describe('Config form-grid layout separation', () => {
   it('manages Google AI Ultra client-secret keep/replace/clear transitions and rejects HTTP control chars in client-version', async () => {
     const patchSpy = vi.spyOn(api, 'patchConfig');
     const getScalarsSpy = vi.spyOn(api, 'getConfigScalars');
-    const saveRef: React.MutableRefObject<(() => Promise<unknown>) | null> = { current: null };
     const initialYaml = [
       'oauth:',
       '  providers:',
@@ -1257,9 +1343,9 @@ describe('Config form-grid layout separation', () => {
       const draft = useConfigDraft();
       const t = useT();
       const group = CONFIG_GROUPS.find((item) => item.id === 'grp_google_ultra')!;
-      saveRef.current = draft.saveConfig;
       return (
         <>
+          <ConfigSaveDialog review={draft.saveReview} onCancel={draft.cancelSaveReview} />
           {renderGroupPanel(
             { ...draft, doc: draft.docRef.current, configuredKeyCount: 0, navigate: () => undefined, searchMatchedGroups: [], t },
             group,
@@ -1301,7 +1387,8 @@ describe('Config form-grid layout separation', () => {
       fireEvent.change(versionInput, { target: { value: '1.2.3\x7f' } });
       expect(screen.getByTestId('ultra-errors').textContent).toBe('true');
       expect(screen.getByRole('alert').textContent).toContain('HTTP control characters');
-      await act(async () => { await saveRef.current?.(); });
+      fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+      expect(screen.queryByRole('dialog')).toBeNull();
       expect(patchSpy).not.toHaveBeenCalled();
 
       // Restoring a valid client-version lets the secret replacement save cleanly.
@@ -1314,7 +1401,11 @@ describe('Config form-grid layout separation', () => {
         safe_yaml: initialYaml,
         stored_layout: 'v8',
       });
-      await act(async () => { await saveRef.current?.(); });
+      fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+      const review = await screen.findByRole('dialog');
+      expect(review.querySelector('ins code')?.textContent).toContain('client-secret: ••••••••');
+      expect(review.textContent).not.toContain('GOCSPX-new-secret');
+      await act(async () => { fireEvent.click(within(review).getByRole('button', { name: 'Save' })); });
       expect(patchSpy).toHaveBeenCalledWith(
         [{ path: ['oauth', 'providers', 'google-ultra', 'client-secret'], value: 'GOCSPX-new-secret' }],
         'fixture-r1',
@@ -1355,7 +1446,7 @@ describe('Config form-grid layout separation', () => {
       const t = useT();
       const [partialFilter, setPartialFilter] = React.useState(false);
       const group = CONFIG_GROUPS.find((item) => item.id === 'grp_google_ultra')!;
-      saveRef.current = draft.saveConfig;
+      saveRef.current = async () => draft.prepareSave()?.confirm();
       discardRef.current = draft.handleDiscardChanges;
       return (
         <>
@@ -1521,6 +1612,96 @@ describe('Config form-grid layout separation', () => {
         view.unmount();
         client.clear();
       }
+    }
+  });
+
+  it('validates and patches routing.cooldown.status-code with 429 placeholder, explicit 0, and clear removal', async () => {
+    const initialYaml = 'routing:\n  cooldown:\n    transient-error-cooldown-seconds: 30\n';
+    const saved529Yaml = 'routing:\n  cooldown:\n    transient-error-cooldown-seconds: 30\n    status-code: 529\n';
+    const savedZeroYaml = 'routing:\n  cooldown:\n    transient-error-cooldown-seconds: 30\n    status-code: 0\n';
+
+    const getScalarsSpy = vi.spyOn(api, 'getConfigScalars')
+      .mockResolvedValueOnce({ ...TEST_SCALARS_STUB, revision: 'cd-r2', safe_yaml: saved529Yaml, stored_layout: 'v8' })
+      .mockResolvedValueOnce({ ...TEST_SCALARS_STUB, revision: 'cd-r3', safe_yaml: savedZeroYaml, stored_layout: 'v8' })
+      .mockResolvedValue({ ...TEST_SCALARS_STUB, revision: 'cd-r4', safe_yaml: initialYaml, stored_layout: 'v8' });
+    const patchSpy = vi.spyOn(api, 'patchConfig')
+      .mockResolvedValueOnce({ status: 'ok', revision: 'cd-r2', safe_yaml: saved529Yaml })
+      .mockResolvedValueOnce({ status: 'ok', revision: 'cd-r3', safe_yaml: savedZeroYaml })
+      .mockResolvedValueOnce({ status: 'ok', revision: 'cd-r4', safe_yaml: initialYaml });
+
+    const client = createTestQueryClient();
+    client.setQueryData(['management-config'], {
+      ...TEST_SCALARS_STUB,
+      revision: 'cd-r1',
+      safe_yaml: initialYaml,
+      stored_layout: 'v8',
+    });
+
+    try {
+      renderWithOmc(<ConfigServiceDraft groupId="grp_proxy_retry" />, { client, isStrict: true });
+
+      const statusInput = (await screen.findByLabelText('Cooldown status code')) as HTMLInputElement;
+      expect(statusInput.value).toBe('');
+      expect(statusInput.placeholder).toBe('429');
+      expect(screen.getByTestId('service-dirty').textContent).toBe('false');
+
+      // Invalid values (out-of-range, decimal, non-numeric) show an alert and block save.
+      for (const bad of ['200', '600', '529.5', 'abc']) {
+        fireEvent.change(statusInput, { target: { value: bad } });
+        expect(statusInput.getAttribute('aria-invalid')).toBe('true');
+        expect(screen.getByRole('alert').textContent).toBe(
+          'Cooldown status code must be 0 (default 429) or an integer from 400 to 599',
+        );
+        expect(screen.getByTestId('service-errors').textContent).toBe('true');
+        fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        expect(patchSpy).not.toHaveBeenCalled();
+      }
+
+      // Valid 529 saves routing.cooldown.status-code: 529 while preserving siblings.
+      fireEvent.change(statusInput, { target: { value: '529' } });
+      expect(statusInput.hasAttribute('aria-invalid')).toBe(false);
+      expect(screen.getByTestId('service-errors').textContent).toBe('false');
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+      await confirmConfigSave();
+      await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+      expect(patchSpy).toHaveBeenNthCalledWith(
+        1,
+        [{ path: ['routing', 'cooldown', 'status-code'], value: 529 }],
+        'cd-r1',
+      );
+      await waitFor(() => expect(screen.getByTestId('service-dirty').textContent).toBe('false'));
+      expect(statusInput.value).toBe('529');
+
+      // Explicit 0 writes numeric 0.
+      fireEvent.change(statusInput, { target: { value: '0' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+      await confirmConfigSave();
+      await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
+      expect(patchSpy).toHaveBeenNthCalledWith(
+        2,
+        [{ path: ['routing', 'cooldown', 'status-code'], value: 0 }],
+        'cd-r2',
+      );
+      await waitFor(() => expect(screen.getByTestId('service-dirty').textContent).toBe('false'));
+      expect(statusInput.value).toBe('0');
+
+      // Clearing removes routing.cooldown.status-code and restores the 429 placeholder.
+      fireEvent.change(statusInput, { target: { value: '' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+      await confirmConfigSave();
+      await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(3));
+      expect(patchSpy).toHaveBeenNthCalledWith(
+        3,
+        [{ path: ['routing', 'cooldown', 'status-code'], remove: true }],
+        'cd-r3',
+      );
+      await waitFor(() => expect(screen.getByTestId('service-dirty').textContent).toBe('false'));
+      expect(statusInput.value).toBe('');
+      expect(statusInput.placeholder).toBe('429');
+    } finally {
+      getScalarsSpy.mockRestore();
+      patchSpy.mockRestore();
+      client.clear();
     }
   });
 });

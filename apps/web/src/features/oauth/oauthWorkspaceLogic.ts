@@ -1,6 +1,6 @@
 import { deriveAuthFileIdentity, matchesStatusFilter, type AuthFileSortKey, type AuthFileStatusFilter } from './credentials/authFileLogic';
-import { maskAccount } from '../../shared/utils/maskAccount';
-import { canonicalDisplayProviderKey } from '../../shared/types/credentialIdentity';
+import { ACCOUNT_MASK, maskAccountIn } from '../../shared/utils/maskAccount';
+import { canonicalDisplayProviderKey, credentialProviderFamily, formatCredentialAccount } from '../../shared/types/credentialIdentity';
 import { PRIMARY_CREDENTIAL_PROVIDERS } from '../../shared/types/credentialProviders';
 import { getCredentialProviderMetadata } from '../../shared/types/providerMetadata';
 import type { ManagementAuthFile } from '../../shared/types/managementAuthFile';
@@ -13,6 +13,7 @@ import {
   OAUTH_MANAGEMENT_VIEW_PREFERENCE,
   type OAuthWorkspaceLayout,
 } from '../../shared/types/oauth';
+import { parseNoticeId, type CredentialNoticeId } from './credentialFacts';
 import { parseHealthLens, type HealthLens } from './fleetPresentation';
 
 export { DEFAULT_OAUTH_WORKSPACE_LAYOUT, OAUTH_MANAGEMENT_VIEW_PREFERENCE, type OAuthWorkspaceLayout };
@@ -92,6 +93,8 @@ export interface OAuthWorkspaceQueryState {
   pageSize: 12 | 24 | 48;
   layout: OAuthWorkspaceLayout;
   health: HealthLens;
+  /** The notice the credentials are found by, or every credential. */
+  notice: CredentialNoticeId | 'all';
   density?: OAuthWorkspaceDensity;
   action?: 'connect';
   connectProvider?: string;
@@ -131,6 +134,7 @@ const AUTH_FILE_SORTS = new Set<OAuthWorkspaceSortKey>([
 const PAGE_SIZES = new Set<number>([12, 24, 48]);
 
 export interface OAuthManagementViewPreference {
+  provider: string;
   pageSize: 12 | 24 | 48;
   layout: OAuthWorkspaceLayout;
   status: AuthFileStatusFilter;
@@ -139,6 +143,7 @@ export interface OAuthManagementViewPreference {
 }
 
 export const DEFAULT_OAUTH_MANAGEMENT_VIEW: OAuthManagementViewPreference = {
+  provider: 'all',
   pageSize: 12,
   layout: DEFAULT_OAUTH_WORKSPACE_LAYOUT,
   status: 'all',
@@ -146,15 +151,80 @@ export const DEFAULT_OAUTH_MANAGEMENT_VIEW: OAuthManagementViewPreference = {
   sort: DEFAULT_OAUTH_SORT,
 };
 
+export const OAUTH_VIEW_PREFERENCE_QUERY_KEYS = ['provider', 'status', 'quota', 'sort', 'page_size', 'layout'] as const;
+
+export function hasOAuthManagementViewChange(
+  changes: Record<string, string | number | null | undefined>,
+): boolean {
+  return OAUTH_VIEW_PREFERENCE_QUERY_KEYS.some((key) => key in changes);
+}
+
+/**
+ * Applies explicit query-parameter edits onto the saved view preference without
+ * persisting unrelated URL overrides (such as a deep link's `?provider=`).
+ */
+export function applyOAuthManagementViewChanges(
+  current: OAuthManagementViewPreference,
+  changes: Record<string, string | number | null | undefined>,
+): OAuthManagementViewPreference {
+  const base = new URLSearchParams({
+    provider: current.provider,
+    status: current.status,
+    quota: current.quota,
+    sort: current.sort,
+    layout: current.layout,
+    page_size: String(current.pageSize),
+  });
+  const next = parseOAuthWorkspaceQuery(updateWorkspaceSearch(base, changes));
+  return {
+    provider: next.provider,
+    pageSize: next.pageSize,
+    layout: next.layout,
+    status: next.status,
+    quota: next.quota,
+    sort: next.sort,
+  };
+}
+
+/**
+ * Resolves the active provider scope for the OAuth workspace:
+ * 1. An explicit URL `?provider=` override always wins (preserving deep links and history).
+ * 2. Without a URL override, keep the restored provider when it is `'all'`, present in the loaded
+ *    fleet, or waiting on credential/plugin/quota metadata that could still resolve to it.
+ * 3. Once the loaded fleet rules the saved provider out, fall back to `'all'`.
+ */
+export function resolveOAuthWorkspaceProvider(
+  provider: string,
+  options: {
+    hasUrlProvider: boolean;
+    availableProviders: readonly string[];
+    files?: readonly ManagementAuthFile[];
+    isPluginsPending?: boolean;
+    isQuotaPending?: boolean;
+  },
+): string {
+  if (provider === 'all' || options.hasUrlProvider) return provider;
+  if (!options.files) return provider;
+  if (options.availableProviders.includes(provider)) return provider;
+  if (options.isPluginsPending && options.files.some((file) => normalizedKey(file.oauth_provider) === provider)) {
+    return provider;
+  }
+  if (options.isQuotaPending && options.files.some((file) => credentialProviderFamily(file) === 'unknown')) {
+    return provider;
+  }
+  return 'all';
+}
+
 export function parseOAuthManagementView(raw: unknown): OAuthManagementViewPreference | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const record = raw as Record<string, unknown>;
   const params = new URLSearchParams();
-  for (const key of ['status', 'quota', 'sort', 'layout'] as const) {
+  for (const key of ['provider', 'status', 'quota', 'sort', 'layout'] as const) {
     if (typeof record[key] === 'string') params.set(key, record[key]);
   }
   const query = parseOAuthWorkspaceQuery(params);
   return {
+    provider: query.provider,
     pageSize: typeof record.pageSize === 'number' && PAGE_SIZES.has(record.pageSize)
       ? record.pageSize as 12 | 24 | 48
       : DEFAULT_OAUTH_MANAGEMENT_VIEW.pageSize,
@@ -564,6 +634,7 @@ export function parseOAuthWorkspaceQuery(params: URLSearchParams): OAuthWorkspac
     pageSize: PAGE_SIZES.has(pageSizeRaw) ? pageSizeRaw as 12 | 24 | 48 : 12,
     layout: layoutRaw === 'cards' ? 'cards' : 'list',
     health: parseHealthLens(params.get('health')),
+    notice: parseNoticeId(params.get('notice')) ?? 'all',
     density: densityRaw === 'compact' || densityRaw === 'expanded' ? densityRaw : undefined,
     action,
     connectProvider,
@@ -633,5 +704,7 @@ export function maskedCredentialLabel(record: OAuthWorkspaceRecord): string {
   const displayName = record.file.display_name?.trim();
   if (displayName) return displayName;
   const identity = deriveAuthFileIdentity(record.file);
-  return identity.isAccountPrimary ? maskAccount(identity.primary) : identity.primary;
+  if (!identity.isAccountPrimary) return identity.primary;
+  const formatted = formatCredentialAccount(identity.primary, record.file, record.displayProvider);
+  return formatted !== ACCOUNT_MASK ? formatted : maskAccountIn(record.file.name, identity.primary);
 }

@@ -117,7 +117,7 @@ export type ConfigStringValidation =
   | 'min_100ms_duration'
   | 'http_header_value';
 
-export type ConfigNumberValidation = 'unit_interval';
+export type ConfigNumberValidation = 'unit_interval' | 'cooldown_status_code';
 
 export interface ConfigFieldDefinition {
   id: string;
@@ -237,7 +237,7 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
     labelKey: 'cfg.grp_proxy_retry',
     descKey: 'cfg.grp_proxy_retry_desc',
     variant: 'form-grid',
-    fieldIds: ['proxyUrl', 'tlsHandshakeTimeoutSeconds', 'requestRetry', 'maxRetryCredentials', 'maxRetryInterval', 'transientErrorCooldownSeconds', 'authAutoRefreshWorkers'],
+    fieldIds: ['proxyUrl', 'tlsHandshakeTimeoutSeconds', 'requestRetry', 'maxRetryCredentials', 'maxRetryInterval', 'transientErrorCooldownSeconds', 'cooldownStatusCode', 'authAutoRefreshWorkers'],
   },
   {
     id: 'grp_routing_affinity',
@@ -268,7 +268,7 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
     labelKey: 'cfg.grp_network_flags',
     descKey: 'cfg.grp_network_flags_desc',
     variant: 'settings-list',
-    fieldIds: ['disableImageGeneration', 'gptImage2BaseModel', 'videoResultAuthCacheTTL', 'forceModelPrefix', 'passthroughHeaders', 'disableCooling', 'saveCooldownStatus', 'wsAuth'],
+    fieldIds: ['disableImageGeneration', 'gptImage2BaseModel', 'videoResultAuthCacheTTL', 'codexVideo', 'forceModelPrefix', 'passthroughHeaders', 'disableCooling', 'saveCooldownStatus', 'wsAuth'],
   },
 
   // ── 3. Logging & diagnostics ──────────────────────────────────────────────
@@ -335,6 +335,7 @@ export const CONFIG_GROUPS: ConfigGroupDefinition[] = [
       'codexDisableCloaking',
       'codexOptimizeMultiAgentV2',
       'codexEnableApplyPatch',
+      'codexExtraUserAgents',
       'codexWebSearchCacheEnabled',
       'codexWebSearchCacheTtl',
       'codexWebSearchCacheLimit',
@@ -963,6 +964,21 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     keywords: ['cooldown', 'transient', '5xx', 'error'],
   },
   {
+    id: 'cooldownStatusCode',
+    sectionId: 'network',
+    labelKey: 'cfg.f_cooldown_status_code',
+    descKey: 'cfg.f_cooldown_status_code_desc',
+    // 0 or omitted keeps HTTP 429; integers in 400-599 are returned as-is.
+    yamlPath: ['routing', 'cooldown', 'status-code'],
+    type: 'number',
+    defaultValue: undefined,
+    allowEmpty: true,
+    placeholder: '429',
+    precision: 0,
+    numberValidation: 'cooldown_status_code',
+    keywords: ['cooldown', 'status', 'code', 'http', '429', '529', 'overloaded'],
+  },
+  {
     id: 'routingSessionAffinitySubagents',
     sectionId: 'network',
     labelKey: 'cfg.f_affinity_subagents',
@@ -1004,6 +1020,16 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     type: 'string',
     placeholder: '3h',
     keywords: ['video', 'ttl', 'cache'],
+  },
+  {
+    id: 'codexVideo',
+    sectionId: 'network',
+    labelKey: 'cfg.f_codex_video',
+    descKey: 'cfg.f_codex_video_desc',
+    yamlPath: ['multimedia', 'codex-video'],
+    type: 'switch',
+    defaultValue: false,
+    keywords: ['codex', 'video', 'mp4', 'files', 'experimental'],
   },
   {
     id: 'saveCooldownStatus',
@@ -1382,6 +1408,16 @@ export const ALL_CONFIG_FIELDS: ConfigFieldDefinition[] = [
     type: 'switch',
     defaultValue: false,
     keywords: ['codex', 'apply', 'patch', 'freeform', 'tool'],
+  },
+  {
+    id: 'codexExtraUserAgents',
+    sectionId: 'providers',
+    labelKey: 'cfg.f_codex_extra_user_agents',
+    descKey: 'cfg.f_codex_extra_user_agents_desc',
+    yamlPath: ['client', 'codex', 'extra-user-agents'],
+    type: 'string_list',
+    placeholder: 'orca_desktop',
+    keywords: ['codex', 'extra-user-agents', 'user-agent', 'originator', 'client'],
   },
   // CPA decodes this mapping strictly: `enabled` must be a boolean, `ttl` a
   // string or whole seconds and `limit` an integer, and any other key is

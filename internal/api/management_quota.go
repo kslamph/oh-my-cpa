@@ -233,55 +233,128 @@ func (h *Handler) newQuotaService(client quota.CPAClient) *quota.Service {
 // capability - so a failure the operator is shown in a toast is also the failure the page can
 // still report after the toast is gone.
 func (h *Handler) refreshQuotaReading(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota) (*quota.NormalizedQuota, error) {
-	return h.refreshQuotaReadingWithPolicy(ctx, svc, file, prior, false, true)
+	refreshed, _, err := h.refreshQuotaReadingWithPolicy(ctx, svc, file, prior, false, true, nil)
+	return refreshed, err
 }
 
-// refreshQuotaReadingWithoutCooldownRelease reads and records the credential's quota without
-// issuing a credential-wide CPA cooldown reset. Used after an operator verify, where CPA has
-// already applied its own scoped credential_quota release while preserving independent model
+func (h *Handler) refreshQuotaReadingWithAttempt(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota) (*quota.NormalizedQuota, int64, error) {
+	return h.refreshQuotaReadingWithPolicy(ctx, svc, file, prior, false, true, nil)
+}
+
+func (h *Handler) refreshQuotaReadingWithAttemptAndRoute(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota, route *quota.PluginQuotaRoute) (*quota.NormalizedQuota, int64, error) {
+	return h.refreshQuotaReadingWithPolicy(ctx, svc, file, prior, false, true, route)
+}
+
+// refreshQuotaReadingWithoutCooldownReleaseAndRoute reads and records the credential's quota
+// without issuing a credential-wide CPA cooldown reset. Used after an operator verify, where CPA
+// has already applied its own scoped credential_quota release while preserving independent model
 // and force cooldowns.
-func (h *Handler) refreshQuotaReadingWithoutCooldownRelease(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota) (*quota.NormalizedQuota, error) {
-	return h.refreshQuotaReadingWithPolicy(ctx, svc, file, prior, false, false)
+func (h *Handler) refreshQuotaReadingWithoutCooldownReleaseAndRoute(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota, route *quota.PluginQuotaRoute) (*quota.NormalizedQuota, error) {
+	refreshed, _, err := h.refreshQuotaReadingWithPolicy(ctx, svc, file, prior, false, false, route)
+	return refreshed, err
 }
 
 // refreshAutomaticQuotaReading is the same read for a caller no operator is waiting on. It also
 // honors the credential backoff a refused automatic read established; a manual refresh keeps its
 // existing rule and waits only for the provider pause, because the operator is asking for the
 // answer now.
+func (h *Handler) resolvePluginQuotaRoute(ctx context.Context, listPlugins func(context.Context) ([]management.PluginItem, error), file management.AuthFile) quota.PluginQuotaRoute {
+	route := quota.ResolvePluginQuotaRoute(ctx, listPlugins, file)
+	if route.Err != nil && h.logger != nil {
+		attrs := append([]any{"auth_index", strings.TrimSpace(file.AuthIndex), "provider", quota.DetectProvider(file.Type, file.Provider)}, safeAutoPauseLogAttrs(route.Err)...)
+		h.logger.Warn("failed to verify plugin quota route", attrs...)
+	}
+	return route
+}
+
 func (h *Handler) refreshAutomaticQuotaReading(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota) (*quota.NormalizedQuota, error) {
-	return h.refreshQuotaReadingWithPolicy(ctx, svc, file, prior, true, true)
+	route := h.resolvePluginQuotaRoute(ctx, svc.Plugins, file)
+	return h.refreshAutomaticQuotaReadingWithRoute(ctx, svc, file, prior, route)
 }
 
-func (h *Handler) refreshQuotaReadingAs(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota, isAutomatic bool) (*quota.NormalizedQuota, error) {
-	return h.refreshQuotaReadingWithPolicy(ctx, svc, file, prior, isAutomatic, true)
+func (h *Handler) refreshAutomaticQuotaReadingWithRoute(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota, route quota.PluginQuotaRoute) (*quota.NormalizedQuota, error) {
+	if route.Err != nil {
+		return nil, route.Err
+	}
+	if !quota.IsAutoRefreshForRoute(file, route) {
+		return nil, fmt.Errorf("%s quota requires a manual refresh", quota.DetectProvider(file.Type, file.Provider))
+	}
+	refreshed, _, err := h.refreshQuotaReadingWithPolicy(ctx, svc, file, prior, true, true, &route)
+	return refreshed, err
 }
 
-func (h *Handler) refreshQuotaReadingWithPolicy(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota, isAutomatic bool, shouldReleaseCooldown bool) (*quota.NormalizedQuota, error) {
+func (h *Handler) refreshQuotaReadingWithPolicy(ctx context.Context, svc *quota.Service, file management.AuthFile, prior *quota.NormalizedQuota, isAutomatic bool, shouldReleaseCooldown bool, route *quota.PluginQuotaRoute) (*quota.NormalizedQuota, int64, error) {
 	// Stamped before the read, on the same clock the service stamps the reading with: two reads of
 	// one credential can overlap, and the stored attempt must answer "which read started last", not
 	// "which response landed last". A slow failing read that started first may finish after a newer
 	// successful one, and completion order would let it report the credential as broken.
 	attemptedAtMS := svc.Now().UnixMilli()
 	refreshed, err := h.readThroughGate(ctx, svc, file, prior, isAutomatic, func(options quota.ReadOptions) (*quota.NormalizedQuota, error) {
+		options.ResolvedPluginRoute = route
 		return svc.RefreshCredentialQuotaWith(ctx, file, prior, options)
 	})
 	if refreshed != nil && refreshed.IsDeferred {
-		return refreshed, err
+		return refreshed, attemptedAtMS, err
 	}
 	h.recordQuotaReadAttempt(ctx, file, attemptedAtMS, refreshed, err)
-	if shouldReleaseCooldown && err == nil && quota.HasRestoredCapacity(refreshed, attemptedAtMS) {
-		h.releaseRestoredCooldown(ctx, svc, refreshed)
+	// Credential-downloading reads (built-in Meta/Copilot) gate post-read side
+	// effects behind their fail-closed outcome audit; callers release cooldowns
+	// through commitQuotaReadAfterAudit only after that audit succeeds.
+	if shouldReleaseCooldown && !isCredentialQuotaReadForRoute(file, route) && err == nil && quota.HasRestoredCapacity(refreshed, attemptedAtMS) {
+		h.releaseRestoredCooldown(ctx, svc, file, refreshed)
 	}
-	return refreshed, err
+	return refreshed, attemptedAtMS, err
+}
+
+// commitQuotaReadAfterAudit applies post-read side effects (deferred cooldown
+// release for credential-downloading reads and snapshot persistence) only after
+// the caller's fail-closed outcome audit has succeeded.
+func (h *Handler) commitQuotaReadAfterAudit(ctx context.Context, svc *quota.Service, file management.AuthFile, reading *quota.NormalizedQuota, attemptedAtMS int64) error {
+	return h.commitQuotaReadAfterAuditForRoute(ctx, svc, file, reading, attemptedAtMS, nil)
+}
+
+func (h *Handler) commitQuotaReadAfterAuditForRoute(ctx context.Context, svc *quota.Service, file management.AuthFile, reading *quota.NormalizedQuota, attemptedAtMS int64, route *quota.PluginQuotaRoute) error {
+	if isCredentialQuotaReadForRoute(file, route) && reading != nil && !reading.IsDeferred && quota.HasRestoredCapacity(reading, attemptedAtMS) {
+		h.releaseRestoredCooldown(ctx, svc, file, reading)
+	}
+	return h.persistNormalizedQuotaSnapshotForFile(ctx, file, reading)
+}
+
+func cachedPluginListFunc(listPlugins func(context.Context) ([]management.PluginItem, error)) func(context.Context) ([]management.PluginItem, error) {
+	if listPlugins == nil {
+		return nil
+	}
+	var (
+		mu      sync.Mutex
+		loaded  bool
+		plugins []management.PluginItem
+		loadErr error
+	)
+	return func(ctx context.Context) ([]management.PluginItem, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !loaded {
+			plugins, loadErr = listPlugins(ctx)
+			loaded = true
+		}
+		return plugins, loadErr
+	}
 }
 
 // releaseRestoredCooldown lifts a CPA cooldown once a fresh read shows the credential has
 // capacity again. A provider can reset a quota before the recovery time CPA recorded, and
 // without this the credential stays blocked until that time even though it could serve.
 //
-// It runs for every read, so a manual refresh, the background loop and the warmup probe all
-// release the credential the same way. Best effort: the read itself already succeeded.
-func (h *Handler) releaseRestoredCooldown(ctx context.Context, svc *quota.Service, reading *quota.NormalizedQuota) {
+// It runs for eligible providers so a manual refresh, the background loop and the warmup
+// probe all release the credential the same way. Copilot (both built-in and plugin-hosted)
+// is excluded from automatic credential-wide cooldown resets; operators and agents clear
+// Copilot cooldowns through the explicit audited endpoint instead. Admission is fail-closed
+// on the pre-reset attempt audit while keeping the quota reading itself intact.
+func (h *Handler) releaseRestoredCooldown(ctx context.Context, svc *quota.Service, file management.AuthFile, reading *quota.NormalizedQuota) {
+	if quota.DetectProvider(file.Type, file.Provider) == "copilot" ||
+		quota.DetectProvider(reading.Type, reading.Provider) == "copilot" {
+		return
+	}
 	authIndex := strings.TrimSpace(reading.AuthIndex)
 	if h.repo == nil || authIndex == "" {
 		return
@@ -299,6 +372,26 @@ func (h *Handler) releaseRestoredCooldown(ctx context.Context, svc *quota.Servic
 	}
 	hasForceEvidence, err := h.repo.HasActiveForceCooldownEvidence(ctx, authIndex, nowMS)
 	if err != nil || hasForceEvidence {
+		return
+	}
+	// Plugin quota reads can trigger a credential-wide CPA cooldown reset by
+	// auth_index; re-verify the live CPA listing first so an intervening account
+	// replacement or plugin withdrawal never clears a successor's cooldown.
+	if quota.IsPluginQuotaFile(file) {
+		if _, err := quota.VerifyLivePluginQuotaCredential(ctx, svc.AuthFiles, file); err != nil {
+			if h.logger != nil {
+				h.logger.Warn("skipping CPA cooldown release: live credential changed after plugin quota read", "auth_index", authIndex)
+			}
+			return
+		}
+	}
+	if err := h.recordBackgroundAuditStrict(ctx, "quota.clear_cooldown.automatic", "quota", authIndex, "attempt", map[string]any{"reason": "capacity_restored"}); err != nil {
+		if h.logger != nil {
+			h.logger.Warn("skipping CPA cooldown release: automatic cooldown audit could not be recorded",
+				"auth_index", authIndex,
+				"error", err.Error(),
+			)
+		}
 		return
 	}
 	clearErr := svc.ClearCPACooldown(ctx, authIndex)
@@ -420,13 +513,8 @@ func (h *Handler) refreshCredentialQuota(writer http.ResponseWriter, request *ht
 		return
 	}
 
-	// Meta's observation endpoint can mint a key. Fail closed before downloading
-	// its DCA credential or making that upstream call, including batch refreshes.
-	auditMetaAttempt := func(file management.AuthFile) error {
-		if quota.DetectProvider(file.Type, file.Provider) != "meta" || file.Disabled {
-			return nil
-		}
-		return h.recordAudit(request, "quota.refresh", "quota", file.AuthIndex, "attempt", map[string]any{"provider": "meta", "upstream_action": "key_exchange"})
+	audit := func(action, targetType, targetID, result string, details map[string]any) error {
+		return h.recordAudit(request, action, targetType, targetID, result, details)
 	}
 
 	fileMap := make(map[string]management.AuthFile)
@@ -445,31 +533,43 @@ func (h *Handler) refreshCredentialQuota(writer http.ResponseWriter, request *ht
 			return
 		}
 
-		if err := auditMetaAttempt(file); err != nil {
+		route := h.resolvePluginQuotaRoute(ctx, client.Plugins, file)
+		isCredentialRead := isCredentialQuotaReadForRoute(file, &route)
+		if err := auditQuotaCredentialReadForRoute(file, &route, audit); err != nil {
 			writeAuditFailure(writer, "quota refresh attempt could not be audited")
 			return
 		}
-		prior := h.loadPriorNormalizedQuota(ctx, targetIndex)
+		prior := h.loadPriorNormalizedQuota(ctx, file)
 		svc := h.newQuotaService(client)
-		refreshed, err := h.refreshQuotaReading(ctx, svc, file, prior)
+		refreshed, attemptedAtMS, err := h.refreshQuotaReadingWithAttemptAndRoute(ctx, svc, file, prior, &route)
 		if err != nil {
+			if isCredentialRead {
+				if auditErr := h.recordAudit(request, "quota.refresh", "quota", targetIndex, "failure", nil); auditErr != nil {
+					writeAuditFailure(writer, "quota refresh outcome could not be audited")
+					return
+				}
+			}
 			writeError(writer, http.StatusBadGateway, fmt.Sprintf("refresh quota failed: %v", err))
 			return
 		}
 
-		_ = h.persistNormalizedQuotaSnapshotForFile(ctx, file, refreshed)
+		outcome := "success"
+		if isCredentialRead && refreshed.Error != "" {
+			outcome = "failure"
+		}
+		// Credential-read outcomes fail closed: withhold the reading and defer
+		// post-read side effects when the outcome audit cannot be persisted.
+		if auditErr := h.recordAudit(request, "quota.refresh", "quota", targetIndex, outcome, map[string]any{
+			"status": refreshed.Status,
+		}); auditErr != nil && isCredentialRead {
+			writeAuditFailure(writer, "quota refresh outcome could not be audited")
+			return
+		}
+		_ = h.commitQuotaReadAfterAuditForRoute(ctx, svc, file, refreshed, attemptedAtMS, &route)
 		if !h.cfg.IsDemoMode && h.evaluateAutoPauseForReading(ctx, file, refreshed, "manual_refresh") {
 			refreshed.Disabled = true
 		}
 		h.attachQuotaCapacity(ctx, refreshed, h.now().UnixMilli())
-
-		outcome := "success"
-		if refreshed.Provider == "meta" && refreshed.Error != "" {
-			outcome = "failure"
-		}
-		_ = h.recordAudit(request, "quota.refresh", "quota", targetIndex, outcome, map[string]any{
-			"status": refreshed.Status,
-		})
 		h.publishStateSync("management-quota")
 
 		writeJSON(writer, http.StatusOK, QuotaSingleRefreshResponseDTO{
@@ -498,16 +598,29 @@ func (h *Handler) refreshCredentialQuota(writer http.ResponseWriter, request *ht
 		targetIndexes = targetIndexes[:10]
 	}
 
+	listPlugins := cachedPluginListFunc(client.Plugins)
+	routesByIndex := make(map[string]quota.PluginQuotaRoute, len(targetIndexes))
 	for _, targetIndex := range targetIndexes {
-		if file, exists := fileMap[strings.TrimSpace(targetIndex)]; exists {
-			if err := auditMetaAttempt(file); err != nil {
+		cleanIdx := strings.TrimSpace(targetIndex)
+		if file, exists := fileMap[cleanIdx]; exists {
+			route := h.resolvePluginQuotaRoute(ctx, listPlugins, file)
+			routesByIndex[cleanIdx] = route
+			if err := auditQuotaCredentialReadForRoute(file, &route, audit); err != nil {
 				writeAuditFailure(writer, "quota refresh attempt could not be audited")
 				return
 			}
 		}
 	}
 	svc := h.newQuotaService(client)
-	readings := make(chan *quota.NormalizedQuota)
+	type batchQuotaReading struct {
+		file          management.AuthFile
+		route         quota.PluginQuotaRoute
+		quota         *quota.NormalizedQuota
+		attemptedAtMS int64
+		err           error
+		wasDisabled   bool
+	}
+	readings := make(chan batchQuotaReading)
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
 
@@ -517,24 +630,20 @@ func (h *Handler) refreshCredentialQuota(writer http.ResponseWriter, request *ht
 		if !exists {
 			continue
 		}
+		resolvedRoute := routesByIndex[cleanIdx]
 		wg.Add(1)
-		go func(authIdx string, f management.AuthFile) {
+		go func(f management.AuthFile, route quota.PluginQuotaRoute) {
 			defer wg.Done()
 			if h.holdsCallerSlot(f) {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 			}
 
-			prior := h.loadPriorNormalizedQuota(ctx, authIdx)
-			refreshed, rErr := h.refreshQuotaReading(ctx, svc, f, prior)
-			if rErr == nil && refreshed != nil {
-				_ = h.persistNormalizedQuotaSnapshotForFile(ctx, f, refreshed)
-				if !h.cfg.IsDemoMode && h.evaluateAutoPauseForReading(ctx, f, refreshed, "manual_refresh") {
-					refreshed.Disabled = true
-				}
-				readings <- refreshed
-			}
-		}(cleanIdx, file)
+			wasDisabled := f.Disabled
+			prior := h.loadPriorNormalizedQuota(ctx, f)
+			refreshed, attemptedAtMS, rErr := h.refreshQuotaReadingWithAttemptAndRoute(ctx, svc, f, prior, &route)
+			readings <- batchQuotaReading{file: f, route: route, quota: refreshed, attemptedAtMS: attemptedAtMS, err: rErr, wasDisabled: wasDisabled}
+		}(file, resolvedRoute)
 	}
 	go func() {
 		wg.Wait()
@@ -547,18 +656,30 @@ func (h *Handler) refreshCredentialQuota(writer http.ResponseWriter, request *ht
 	// one JSON answer in request order.
 	if !strings.Contains(request.Header.Get("Accept"), "text/event-stream") {
 		byIndex := make(map[string]*quota.NormalizedQuota, len(targetIndexes))
-		for r := range readings {
-			h.finishBatchReading(request, r)
-			byIndex[r.AuthIndex] = r
+		auditFailed := false
+		for entry := range readings {
+			emit, err := h.finishBatchReading(request, svc, entry.file, &entry.route, entry.quota, entry.attemptedAtMS, entry.err, entry.wasDisabled)
+			if err != nil {
+				auditFailed = true
+				continue
+			}
+			if !emit {
+				continue
+			}
+			byIndex[entry.quota.AuthIndex] = entry.quota
+		}
+		if len(byIndex) > 0 {
+			h.publishStateSync("management-quota")
+		}
+		if auditFailed {
+			writeAuditFailure(writer, "quota refresh outcome could not be audited")
+			return
 		}
 		out := make([]*quota.NormalizedQuota, 0, len(byIndex))
 		for _, idx := range targetIndexes {
 			if r, ok := byIndex[strings.TrimSpace(idx)]; ok {
 				out = append(out, r)
 			}
-		}
-		if len(out) > 0 {
-			h.publishStateSync("management-quota")
 		}
 		writeJSON(writer, http.StatusOK, QuotaBatchRefreshResponseDTO{Status: "ok", Quotas: out, Total: len(out)})
 		return
@@ -590,32 +711,167 @@ func (h *Handler) refreshCredentialQuota(writer http.ResponseWriter, request *ht
 
 	// Drained to the end even after the client has gone, so no read is left blocked on the channel.
 	total := 0
-	for r := range readings {
-		h.finishBatchReading(request, r)
+	auditFailed := false
+	for entry := range readings {
+		emit, err := h.finishBatchReading(request, svc, entry.file, &entry.route, entry.quota, entry.attemptedAtMS, entry.err, entry.wasDisabled)
+		if err != nil {
+			auditFailed = true
+			continue
+		}
+		if !emit {
+			continue
+		}
 		total++
-		writeFrame("quota", r)
+		writeFrame("quota", entry.quota)
 	}
-	writeFrame("done", map[string]any{"status": "ok", "total": total})
 	if total > 0 {
 		h.publishStateSync("management-quota")
 	}
+	if auditFailed {
+		// Withhold `done` and report the audit failure so SSE callers treat
+		// the withheld credential reading as failed rather than complete.
+		writeFrame("error", map[string]any{
+			"error": "quota refresh outcome could not be audited",
+			"code":  auditWriteFailedCode,
+		})
+		return
+	}
+	writeFrame("done", map[string]any{"status": "ok", "total": total})
 }
 
-// finishBatchReading audits a Meta read and attaches the quota forecasts before a batch reading is
-// answered, whichever wire format carries it.
-func (h *Handler) finishBatchReading(request *http.Request, r *quota.NormalizedQuota) {
-	if r.Provider == "meta" && !r.Disabled {
+// A capability invocation or warmup task audit identifies the operation. Each
+// credential download also needs its own admission record before contacting CPA.
+func auditQuotaCredentialReadForRoute(file management.AuthFile, route *quota.PluginQuotaRoute, audit providerAudit) error {
+	action := quotaCredentialActionForRoute(file, route)
+	if action == "" || file.Disabled {
+		return nil
+	}
+	provider := quota.DetectProvider(file.Type, file.Provider)
+	return audit("quota.refresh", "quota", strings.TrimSpace(file.AuthIndex), "attempt", map[string]any{
+		"provider": provider, "upstream_action": action,
+	})
+}
+
+func (h *Handler) auditQuotaReadWithoutRequest(ctx context.Context, file management.AuthFile, source string) error {
+	return h.auditQuotaReadWithoutRequestForRoute(ctx, file, nil, source)
+}
+
+func (h *Handler) auditQuotaReadWithoutRequestForRoute(ctx context.Context, file management.AuthFile, route *quota.PluginQuotaRoute, source string) error {
+	return auditQuotaCredentialReadForRoute(file, route, func(action, targetType, targetID, result string, details map[string]any) error {
+		details["source"] = source
+		return h.recordBackgroundAuditStrict(ctx, action, targetType, targetID, result, details)
+	})
+}
+
+func (h *Handler) recordQuotaReadOutcomeWithoutRequest(ctx context.Context, file management.AuthFile, source string, reading *quota.NormalizedQuota, readErr error) error {
+	return h.recordQuotaReadOutcomeWithoutRequestForRoute(ctx, file, nil, source, reading, readErr)
+}
+
+func (h *Handler) recordQuotaReadOutcomeWithoutRequestForRoute(ctx context.Context, file management.AuthFile, route *quota.PluginQuotaRoute, source string, reading *quota.NormalizedQuota, readErr error) error {
+	action := quotaCredentialActionForRoute(file, route)
+	if action == "" || file.Disabled {
+		return nil
+	}
+	provider := quota.DetectProvider(file.Type, file.Provider)
+	outcome := "success"
+	details := map[string]any{
+		"provider":        provider,
+		"upstream_action": action,
+		"source":          source,
+	}
+	if readErr != nil || reading == nil || reading.Error != "" {
+		outcome = "failure"
+	}
+	if reading != nil && reading.Status != "" {
+		details["status"] = reading.Status
+	}
+	// The upstream read already executed; detach from caller cancellation so
+	// the outcome audit still lands within the bounded write timeout.
+	return h.recordBackgroundAuditStrict(context.WithoutCancel(ctx), "quota.refresh", "quota", strings.TrimSpace(file.AuthIndex), outcome, details)
+}
+
+func quotaCredentialAction(provider string) string {
+	switch provider {
+	case "meta":
+		return "key_exchange"
+	case "copilot":
+		return "quota_read"
+	default:
+		return ""
+	}
+}
+
+func quotaCredentialActionForFile(file management.AuthFile) string {
+	if quota.IsPluginQuotaFile(file) {
+		return ""
+	}
+	return quotaCredentialAction(quota.DetectProvider(file.Type, file.Provider))
+}
+
+func quotaCredentialActionForRoute(file management.AuthFile, route *quota.PluginQuotaRoute) string {
+	if route != nil {
+		if route.IsPlugin {
+			return ""
+		}
+		return quotaCredentialAction(quota.DetectProvider(file.Type, file.Provider))
+	}
+	return quotaCredentialActionForFile(file)
+}
+
+func isCredentialQuotaReadForRoute(file management.AuthFile, route *quota.PluginQuotaRoute) bool {
+	return !file.Disabled && quotaCredentialActionForRoute(file, route) != ""
+}
+
+// snapshotMatchesFile reports whether a stored quota snapshot belongs to the live
+// credential currently occupying file.AuthIndex. Legacy snapshots without an
+// owner fingerprint remain readable only when their provider still matches.
+func snapshotMatchesFile(file management.AuthFile, snapshot repository.QuotaSnapshotRecord) bool {
+	if snapProvider := strings.TrimSpace(snapshot.Provider); snapProvider != "" {
+		if snapProvider != quota.DetectProvider(file.Type, file.Provider) {
+			return false
+		}
+	}
+	if snapshot.OwnerFingerprint != "" {
+		if liveOwner := headerCredentialIdentity(file); liveOwner != "" && snapshot.OwnerFingerprint != liveOwner {
+			return false
+		}
+	}
+	return true
+}
+
+// finishBatchReading audits credential downloads fail-closed before applying
+// post-read side effects, persisting, or returning a reading.
+func (h *Handler) finishBatchReading(request *http.Request, svc *quota.Service, file management.AuthFile, route *quota.PluginQuotaRoute, r *quota.NormalizedQuota, attemptedAtMS int64, readErr error, wasDisabled bool) (bool, error) {
+	isCredentialRead := !wasDisabled && quotaCredentialActionForRoute(file, route) != ""
+	if readErr != nil || r == nil {
+		if isCredentialRead {
+			if err := h.recordAudit(request, "quota.refresh", "quota", strings.TrimSpace(file.AuthIndex), "failure", nil); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+	if isCredentialRead {
 		outcome := "success"
 		if r.Error != "" {
 			outcome = "failure"
 		}
-		_ = h.recordAudit(request, "quota.refresh", "quota", r.AuthIndex, outcome, map[string]any{"status": r.Status})
+		if err := h.recordAudit(request, "quota.refresh", "quota", r.AuthIndex, outcome, map[string]any{"status": r.Status}); err != nil {
+			return false, err
+		}
 	}
-	h.attachQuotaCapacity(request.Context(), r, h.now().UnixMilli())
+	ctx := request.Context()
+	_ = h.commitQuotaReadAfterAuditForRoute(ctx, svc, file, r, attemptedAtMS, route)
+	if !h.cfg.IsDemoMode && h.evaluateAutoPauseForReading(ctx, file, r, "manual_refresh") {
+		r.Disabled = true
+	}
+	h.attachQuotaCapacity(ctx, r, h.now().UnixMilli())
+	return true, nil
 }
 
-func (h *Handler) loadPriorNormalizedQuota(ctx context.Context, authIndex string) *quota.NormalizedQuota {
-	if h.repo == nil {
+func (h *Handler) loadPriorNormalizedQuota(ctx context.Context, file management.AuthFile) *quota.NormalizedQuota {
+	authIndex := strings.TrimSpace(file.AuthIndex)
+	if h.repo == nil || authIndex == "" {
 		return nil
 	}
 	snapshots, err := h.repo.GetLatestQuotaSnapshots(ctx, []string{authIndex})
@@ -623,12 +879,12 @@ func (h *Handler) loadPriorNormalizedQuota(ctx context.Context, authIndex string
 		return nil
 	}
 	snapshot, ok := snapshots[authIndex]
-	if !ok {
+	if !ok || !snapshotMatchesFile(file, snapshot) {
 		return nil
 	}
 	q := normalizedQuotaFromSnapshot(authIndex, snapshot)
 	if q != nil && q.Provider == "claude" {
-		q.ResetGrantsError = h.quotaReadGates.claudeResetGrantsError(authIndex)
+		q.ResetGrantsError = h.quotaReadGates.claudeResetGrantsErrorForFile(file)
 	}
 	return q
 }
@@ -761,6 +1017,7 @@ func (h *Handler) persistNormalizedQuotaSnapshotForFile(ctx context.Context, fil
 	if err == nil {
 		h.quotaAutoPause.recordAcceptedEvidence(q.AuthIndex, q.ObservedAtMS)
 		h.quotaAutoPause.recordHeaderIdentity(file)
+		h.invalidateReadCachesForScopes("management-quota")
 	}
 	return err
 }
@@ -1060,7 +1317,7 @@ func (h *Handler) getCredentialQuotaDetail(writer http.ResponseWriter, request *
 			normalized.ModelCooldowns = projectModelCooldowns(cooldowns[authIndex])
 		}
 		if snapshots, err := h.repo.GetLatestQuotaSnapshots(ctx, []string{authIndex}); err == nil {
-			if snapshot, ok := snapshots[authIndex]; ok {
+			if snapshot, ok := snapshots[authIndex]; ok && snapshotMatchesFile(*targetFile, snapshot) {
 				hasStoredReading = true
 				normalized.ObservedAtMS = snapshot.ObservedAtMS
 				// See buildQuotaOverview: an empty reading survives only through the stored status.
@@ -1105,7 +1362,13 @@ func (h *Handler) getCredentialQuotaDetail(writer http.ResponseWriter, request *
 	var autoPause *QuotaAutoPauseDTO
 	if h.repo != nil {
 		if hist, err := h.repo.GetQuotaSnapshotHistory(ctx, authIndex, 20); err == nil {
-			history = hist
+			filtered := make([]repository.QuotaSnapshotRecord, 0, len(hist))
+			for _, record := range hist {
+				if snapshotMatchesFile(*targetFile, record) {
+					filtered = append(filtered, record)
+				}
+			}
+			history = filtered
 		}
 		if rec, err := h.repo.GetQuotaAutoPause(ctx, authIndex); err == nil && rec != nil {
 			autoPause = projectQuotaAutoPauseDTO(*targetFile, *rec, true)
@@ -1136,15 +1399,34 @@ func quotaSnapshotPlugins(ctx context.Context, client *management.Client) func()
 }
 
 func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Client) (quotaOverviewData, error) {
+	loader := func(loadCtx context.Context) (quotaOverviewData, error) {
+		return h.computeQuotaOverview(loadCtx, client)
+	}
+	if h.readCaches != nil {
+		var analyticsRev uint64
+		if h.repo != nil {
+			analyticsRev = h.repo.AnalyticsRevision()
+		}
+		key := h.readCacheStateKey(analyticsRev, h.readCaches.quotaGen.Load())
+		return h.readCaches.quotaOverview.GetOrLoad(ctx, key, h.readCacheTTL(1500*time.Millisecond), loader)
+	}
+	return loader(ctx)
+}
+
+func (h *Handler) computeQuotaOverview(ctx context.Context, client *management.Client) (quotaOverviewData, error) {
 	snapshotMaxEventID, hasSnapshotWatermark := h.latestErrorEventID(ctx)
-	filesResp, err := client.AuthFiles(ctx)
+	var watermarkFlag uint64
+	if hasSnapshotWatermark {
+		watermarkFlag = 1
+	}
+	rawFiles, err := h.readCachedAuthFiles(ctx, client, watermarkFlag, uint64(snapshotMaxEventID))
 	if err != nil {
 		return quotaOverviewData{}, err
 	}
 
-	authIndexes := make([]string, 0, len(filesResp.Files))
+	authIndexes := make([]string, 0, len(rawFiles))
 	fileMap := make(map[string]management.AuthFile)
-	for _, file := range filesResp.Files {
+	for _, file := range rawFiles {
 		authIndex := strings.TrimSpace(file.AuthIndex)
 		if authIndex == "" {
 			continue
@@ -1158,6 +1440,8 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 	var activeCooldowns map[string]repository.ActiveCooldownRecord
 	var modelCooldowns map[string][]repository.ActiveCooldownRecord
 	var activeAutoPauses map[string]repository.QuotaAutoPauseRecord
+	var batchCycles map[string]map[string][]quota.CycleCalibration
+	var hasBatchCycles bool
 
 	if h.repo != nil && len(authIndexes) > 0 {
 		// One alias read serves the whole fleet: it is what a stored cooldown spelling resolves to.
@@ -1166,7 +1450,7 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 			latestSnapshots = snapshots
 		}
 		if cooldowns, err := h.repo.BatchCorrelatedCooldowns(ctx, authIndexes, nowMS); err == nil {
-			h.reconcileCPACredentialCooldowns(ctx, filesResp.Files, cooldowns, time.UnixMilli(nowMS), snapshotMaxEventID, hasSnapshotWatermark)
+			h.reconcileCPACredentialCooldowns(ctx, rawFiles, cooldowns, time.UnixMilli(nowMS), snapshotMaxEventID, hasSnapshotWatermark)
 			activeCooldowns = cooldowns
 		}
 		if cooldowns, err := h.repo.BatchModelCooldowns(ctx, authIndexes, nowMS, cooldownKeys); err == nil {
@@ -1174,6 +1458,10 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 		}
 		if pauses, err := h.repo.BatchActiveQuotaAutoPauses(ctx, authIndexes); err == nil {
 			activeAutoPauses = pauses
+		}
+		if loadedCycles, err := h.repo.LoadCapacityCyclesBatch(ctx, authIndexes); err == nil {
+			batchCycles = loadedCycles
+			hasBatchCycles = true
 		}
 	}
 	// Every row is read against the last attempt, because a reading alone cannot say whether the
@@ -1240,7 +1528,9 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 			}
 		}
 
-		if snapshot, ok := latestSnapshots[authIndex]; ok {
+		hasStoredReading := false
+		if snapshot, ok := latestSnapshots[authIndex]; ok && snapshotMatchesFile(file, snapshot) {
+			hasStoredReading = true
 			normalized.ObservedAtMS = snapshot.ObservedAtMS
 			// The stored status is what the last read produced, and an empty reading is only
 			// knowable from it: without it the evaluation below recomputes the credential as one
@@ -1284,9 +1574,8 @@ func (h *Handler) buildQuotaOverview(ctx context.Context, client *management.Cli
 		quota.RestorePluginQuotaAvailability(file, normalized.Windows, plugins)
 		quota.EvaluateStatusAndRecommendation(&normalized, nowMS)
 		attempt := quotaAttemptOf(lastAttempts[authIndex])
-		_, hasStoredReading := latestSnapshots[authIndex]
 		quota.ApplyReadingHealth(&normalized, attempt, hasStoredReading, nowMS)
-		h.attachQuotaCapacity(ctx, &normalized, nowMS)
+		h.attachQuotaCapacityWithCycles(ctx, &normalized, nowMS, batchCycles[authIndex], hasBatchCycles)
 
 		hasPartialCooldown := !normalized.Disabled && len(normalized.ModelCooldowns) > 0
 		switch normalized.Status {

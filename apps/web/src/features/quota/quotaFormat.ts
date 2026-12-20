@@ -71,14 +71,19 @@ export function formatSnapshotRenewalBound(targetMS: number): string {
 /** Relative "x minutes ago" for observation timestamps; the console's one relative-age reading. */
 export { formatTimeAgo as formatObservedAgo } from '../../shared/utils/format';
 
+type QuotaShare = Partial<Pick<QuotaWindow, 'id' | 'remaining_percent' | 'used_percent' | 'unlimited'>>;
+
 /** The share a window has left, clamped to 0-100, derived from usage when needed. */
-export function quotaRemainingPercent(window: { remaining_percent?: number; used_percent?: number }): number | undefined {
+export function quotaRemainingPercent(window: QuotaShare): number | undefined {
+  if (window.unlimited) return undefined;
   const remaining = window.remaining_percent ?? (window.used_percent != null ? 100 - window.used_percent : undefined);
-  return remaining == null ? undefined : Math.round(Math.max(0, Math.min(100, remaining)));
+  if (remaining == null || !Number.isFinite(remaining)) return undefined;
+  const scale = window.id === 'copilot_premium' ? 10 : 1;
+  return Math.round(Math.max(0, Math.min(100, remaining)) * scale) / scale;
 }
 
 /** The remaining share of a window, as the progress bar prints it. */
-export function quotaRemainingText(window: { remaining_percent?: number; used_percent?: number }): string {
+export function quotaRemainingText(window: QuotaShare): string {
   const remaining = quotaRemainingPercent(window);
   return remaining == null ? '--' : `${remaining}%`;
 }
@@ -177,11 +182,16 @@ export function quotaWindowLabel(kind: string | undefined, label: string | undef
   return label || '';
 }
 
-/** Localizes the backend's sentinel unknown-plan label (`\u672a\u77e5\u5957\u9910`) without altering custom/provider plan titles. */
+/**
+ * Localizes the backend's sentinel unknown-plan label (`\u672a\u77e5\u5957\u9910`) without altering
+ * custom/provider plan titles, beyond the trailing "plan" some providers add: it stands under
+ * the console's own "Plan", so "Free plan" reads "Free" like every other provider's.
+ */
 export function quotaPlanLabel(plan: Pick<QuotaPlan, 'plan_label'> | undefined, t: TFunc): string | undefined {
   const raw = plan?.plan_label?.trim();
   if (!raw) return undefined;
-  return raw === '\u672a\u77e5\u5957\u9910' ? t('quota.plan_unknown') : raw;
+  if (raw === '\u672a\u77e5\u5957\u9910') return t('quota.plan_unknown');
+  return raw.replace(/\s+plan$/i, '') || raw;
 }
 
 /**
@@ -208,6 +218,17 @@ export function formatQuotaMetric(metric: QuotaMetric): string {
   if (metric.format === 'percent') return `${Math.round(metric.value * 10) / 10}%`;
   const figure = metric.value.toLocaleString('en-US', { maximumFractionDigits: 2 });
   return metric.unit ? `${figure} ${metric.unit}` : figure;
+}
+
+/**
+ * A plugin's own words for a window's standing, in the console's language where their shape is
+ * known ("183 / 2,000 credits left") and as written otherwise.
+ */
+export function quotaWindowDescription(window: Pick<QuotaWindow, 'description'>, t: TFunc): string | undefined {
+  const text = window.description?.trim();
+  if (!text) return undefined;
+  const credits = /^([\d.,]+)\s*\/\s*([\d.,]+)\s+credits\s+left$/i.exec(text);
+  return credits ? t('quota.credits_left', { left: credits[1], total: credits[2] }) : text;
 }
 
 /**

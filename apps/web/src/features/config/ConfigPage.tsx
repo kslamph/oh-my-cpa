@@ -19,6 +19,7 @@ import {
 import { useT } from '../../shared/i18n';
 import { useTheme } from '../../shared/theme/ThemeContext';
 import { ConfigDirtyBar } from './components/ConfigDirtyBar';
+import { ConfigSaveDialog } from './components/ConfigSaveDialog';
 import { useConfigDraft } from './components/useConfigDraft';
 import { ConfigBackupsButton } from './components/ConfigBackupsButton';
 import { ConfigOutline, type ConfigOutlineEntry } from './components/ConfigOutline';
@@ -49,7 +50,6 @@ import { LoadFailure, Notice, useToast } from '../../shared/components/feedback'
 import { SearchInput } from '../../shared/components/common/SearchInput';
 import { SectionHeading } from '../../shared/components/common/SectionHeading';
 import { StatusLabel } from '../../shared/components/common/StatusLabel';
-import { ConfirmAction } from '../../shared/components/common/ConfirmAction';
 import { CopyButton } from '../../shared/components/common/CopyButton';
 import { ToolButton } from '../../shared/components/common/ToolButton';
 import './components/config.css';
@@ -101,10 +101,9 @@ export const ConfigPage: React.FC = () => {
     numberDrafts,
     firstFieldErrorMessage,
     hasYamlErrors,
-    hasConfigErrors,
     hasPendingPayloadEdits,
-    saveConfirmDescription,
-    saveConfig,
+    saveReview,
+    cancelSaveReview,
     requestSaveConfirmation,
     handleViewModeChange,
   } = draft;
@@ -411,7 +410,7 @@ export const ConfigPage: React.FC = () => {
         </div>
       ) : (
         <div className="config-toolbar">
-          <div className="config-toolbar-inner config-shell-band">
+          <div className="config-toolbar-inner">
             <div className="config-toolbar-left">
               <h1 className="terminal-title">{t('nav.config')}</h1>
               <div className="config-toolbar-meta">
@@ -461,46 +460,22 @@ export const ConfigPage: React.FC = () => {
                 disabled={isDirty}
               />
 
-              {/* Save. Blocking validation errors are reported by saveConfig itself,
-                  so that branch does not confirm first: there is nothing to confirm
-                  when the save cannot proceed. A valid document goes through the
-                  popconfirm and then straight to saveConfig - the bottom bar owns
-                  that confirmation, so it must not ask a second time through the
-                  global modal the keyboard path uses. */}
-              {hasConfigErrors ? (
-                <Button
-                  variant="primary"
-                  icon={<SaveOutlined />}
-                  loading={saveMutation.isPending}
-                  disabled={!isDirty}
-                  onClick={saveConfig}
-                >
-                  {t('cfg.source_save')}
-                </Button>
-              ) : (
-                <ConfirmAction
-                  title={t('cfg.source_save_confirm')}
-                  description={saveConfirmDescription}
-                  onConfirm={saveConfig}
-                  disabled={!isDirty || saveMutation.isPending}
-                >
-                  <Button
-                    variant="primary"
-                    icon={<SaveOutlined />}
-                    loading={saveMutation.isPending}
-                    disabled={!isDirty}
-                  >
-                    {t('cfg.source_save')}
-                  </Button>
-                </ConfirmAction>
-              )}
+              <Button
+                variant="primary"
+                icon={<SaveOutlined />}
+                loading={saveMutation.isPending}
+                disabled={!isDirty}
+                onClick={requestSaveConfirmation}
+              >
+                {t('cfg.source_save')}
+              </Button>
             </div>
           </div>
         </div>
       )}
 
       {storedLayout === 'legacy' && (
-        <Notice tone="info" title={t('cfg.stored_layout_legacy')} className="config-notice config-shell-band" />
+        <Notice tone="info" title={t('cfg.stored_layout_legacy')} className="config-notice" />
       )}
 
       {/* A failed re-read over a document already on screen is a warning above it; a failed
@@ -508,7 +483,7 @@ export const ConfigPage: React.FC = () => {
       {configQuery.isError && rawYaml && (
         <LoadFailure
           tone="warning"
-          className="config-notice config-shell-band"
+          className="config-notice"
           title={t('cfg.load_failed')}
           detail={t('cfg.load_failed_desc')}
           onRetry={() => void configQuery.refetch()}
@@ -516,12 +491,9 @@ export const ConfigPage: React.FC = () => {
       )}
 
       {configQuery.isPending && !rawYaml ? (
-        <div className="config-shell-band">
-          <WorkbenchSkeleton hasHeader={false} />
-        </div>
+        <WorkbenchSkeleton hasHeader={false} />
       ) : configQuery.isError && !rawYaml ? (
         <LoadFailure
-          className="config-shell-band"
           title={t('cfg.load_failed')}
           detail={t('cfg.load_failed_desc')}
           onRetry={() => void configQuery.refetch()}
@@ -529,8 +501,8 @@ export const ConfigPage: React.FC = () => {
       ) : viewMode === 'visual' ? (
         /* Visual mode: sticky section nav beside the settings column, which on a
            wide viewport carries the section's card nav as its own second track. */
-        <div className="config-workbench config-shell-band">
-          {/* Left: sticky section navigation in the 216px track */}
+        <div className="config-workbench">
+          {/* Left: sticky section navigation on the frame's leading rail */}
           <aside className="config-section-nav scroll-fade-x" aria-label={t('cfg.nav_aria')}>
             {CONFIG_SECTIONS.map((sec) => {
               const isActive = !searchQuery && activeSection === sec.id;
@@ -550,7 +522,9 @@ export const ConfigPage: React.FC = () => {
                 >
                   <span className="config-nav-btn-left">
                     {sectionIcon(sectionContext, sec.id)}
-                    <span className="glyph-label">{t(sec.labelKey)}</span>
+                    <span className="config-nav-btn-label glyph-label is-clipped" data-tip={t(sec.labelKey)} data-tip-overflow="">
+                      {t(sec.labelKey)}
+                    </span>
                   </span>
                   {changedSectionIds.has(sec.id) && (
                     <span className="config-change-dot" role="img" aria-label={t('cfg.source_dirty')} />
@@ -560,7 +534,7 @@ export const ConfigPage: React.FC = () => {
             })}
           </aside>
 
-          {/* Right: Focused Settings Group Canvas (a 920px reading column) */}
+          {/* The settings column, centred between the rails once the frame outgrows its measure */}
           <main className="config-main">
             <SectionHeading
               level="section"
@@ -593,7 +567,7 @@ export const ConfigPage: React.FC = () => {
         /* ── Source Mode: YAML Editor ───────────────────────────────────── */
         <div
           ref={sourceRef}
-          className={`config-source-container config-shell-band${isSourceFocused ? ' is-focused' : ''}`}
+          className={`config-source-container${isSourceFocused ? ' is-focused' : ''}`}
           role={isSourceFocused ? 'dialog' : undefined}
           aria-modal={isSourceFocused ? true : undefined}
           aria-label={isSourceFocused ? t('cfg.source_focus') : undefined}
@@ -672,10 +646,6 @@ export const ConfigPage: React.FC = () => {
         </div>
       )}
 
-      {/* Floating Bottom Dirty Action Bar.
-          It owns its own confirmation, so it is handed the save itself rather
-          than the confirming entry point: chaining the two produced a popconfirm
-          followed by a second global modal asking the same question. */}
       <ConfigDirtyBar
         container={isSourceFocused ? sourceRef.current : undefined}
         onHeightChange={updateDirtyHeight}
@@ -686,10 +656,11 @@ export const ConfigPage: React.FC = () => {
         payloadIssuesCount={blockingPayloadIssuesCount}
         validationError={firstFieldErrorMessage}
         showErrorFeedback={showErrorFeedback}
-        confirmDescription={saveConfirmDescription}
-        onSave={saveConfig}
+        onSave={requestSaveConfirmation}
         onDiscard={handleDiscardChanges}
       />
+
+      <ConfigSaveDialog review={saveReview} onCancel={cancelSaveReview} />
 
       {/* ── Conflict Modal ────────────────────────────────────────────── */}
       <AppModal

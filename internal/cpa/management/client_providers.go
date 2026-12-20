@@ -13,14 +13,6 @@ import (
 	"sync/atomic"
 )
 
-func (c *Client) OpenAICompatibility(ctx context.Context) (OpenAICompatibilityResponse, error) {
-	var response OpenAICompatibilityResponse
-	if _, err := c.getV0JSON(ctx, "/openai-compatibility", &response); err != nil {
-		return OpenAICompatibilityResponse{}, err
-	}
-	return response, nil
-}
-
 // CLIENT_KEYS_PATH is where v8 keeps the client authentication keys.
 var CLIENT_KEYS_PATH = []string{"access", "api-keys"}
 
@@ -157,14 +149,10 @@ func (c *Client) UpdateClientKeyAccess(ctx context.Context, keys []string, acces
 	return c.ApplyConfigChanges(WithBackupReason(ctx, BackupReasonClientKeys), changes)
 }
 
-type OpenAICompatibilityResponse struct {
-	Entries []OpenAICompatibility `json:"openai-compatibility"`
-}
-
 type OpenAICompatibility struct {
-	runtimeView    *OpenAICompatibility
 	ConnectionPool *ConnectionPoolConfig `json:"connection-pool,omitempty"`
 	Name           string                `json:"name"`
+	AuthIndex      string                `json:"auth-index,omitempty"`
 	Disabled       bool                  `json:"disabled"`
 	Prefix         string                `json:"prefix,omitempty"`
 	Priority       *int                  `json:"priority,omitempty"`
@@ -183,6 +171,12 @@ type OpenAICompatibility struct {
 	// extra keeps the settings the console does not model through a whole-list
 	// write.
 	extra wireExtras
+	// storedGroupIndexPlus1 is 1 + the group's index in CPA's stored
+	// api-keys.openai-compatibility list; 0 means unset.
+	storedGroupIndexPlus1 int
+	// storedSnapshot preserves stored-only (runtime-omitted) groups across
+	// whole-family writes so editing or deleting active entries never drops them.
+	storedSnapshot *storedOpenAICompatSnapshot
 }
 
 // RequestScopedErrorRule tells CPA how to treat one class of upstream error for
@@ -235,6 +229,7 @@ func (o *OpenAICompatibility) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
+	extra = promoteAuthIndexExtra(extra, &fields.AuthIndex)
 	*o = OpenAICompatibility(fields)
 	o.extra = extra
 	return nil
@@ -274,6 +269,7 @@ func (e *APIKeyEntry) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
+	extra = promoteAuthIndexExtra(extra, &fields.AuthIndex)
 	*e = APIKeyEntry(fields)
 	e.extra = extra
 	return nil
@@ -347,6 +343,7 @@ type ConfiguredModelRoute struct {
 }
 
 func configuredModelRoutes(models []ModelAlias, prefix string) []ConfiguredModelRoute {
+	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
 	routes := make([]ConfiguredModelRoute, 0, len(models))
 	for _, model := range models {
 		name := strings.TrimSpace(model.Name)
@@ -358,7 +355,7 @@ func configuredModelRoutes(models []ModelAlias, prefix string) []ConfiguredModel
 			callPoint = name
 		}
 		if prefix != "" {
-			callPoint = strings.TrimSuffix(prefix, "/") + "/" + callPoint
+			callPoint = prefix + "/" + callPoint
 		}
 		routes = append(routes, ConfiguredModelRoute{UpstreamModel: name, CallPoint: callPoint})
 	}
@@ -515,20 +512,20 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 	// lookup and any uncached per-credential reads.
 	familyEntries := make([][]ConfigAPIKey, len(ConfigKeyFamilies))
 	familyErrs := make([]error, len(ConfigKeyFamilies))
-	var oaiResp OpenAICompatibilityResponse
+	var oaiEntries []OpenAICompatibility
 	var oaiErr error
 	var configWG sync.WaitGroup
 	for idx, family := range ConfigKeyFamilies {
 		configWG.Add(1)
 		go func(i int, fam ConfigKeyFamily) {
 			defer configWG.Done()
-			familyEntries[i], familyErrs[i] = c.ConfigAPIKeys(ctx, fam)
+			familyEntries[i], familyErrs[i] = c.EditableConfigAPIKeys(ctx, fam)
 		}(idx, family)
 	}
 	configWG.Add(1)
 	go func() {
 		defer configWG.Done()
-		oaiResp, oaiErr = c.OpenAICompatibility(ctx)
+		oaiEntries, oaiErr = c.EditableOpenAICompatibility(ctx)
 	}()
 
 	if authErr != nil {
@@ -545,19 +542,27 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 		store.prune(scope, liveNames)
 
 		aliases := map[string][]OAuthModelAlias{}
-		configKey := ""
+		lookupConfigKey := ""
 		for _, file := range authResp.Files {
 			if file.Disabled {
 				continue
 			}
-			aliasReadSeq := c.runtimeConfigReadSeq()
+			aliasReadSeq := c.configReadSeq()
 			stored, aliasMeta, aliasErr := c.oauthModelAliasesWithMeta(ctx)
 			if aliasErr != nil {
 				errs = append(errs, fmt.Errorf("oauth model aliases: %w", aliasErr))
 			} else {
 				aliases = stored
-				configKey = oauthAliasesConfigKey(aliasMeta, aliases)
-				store.observeConfigKeyIfSeq(scope, configKey, aliasReadSeq)
+				candidateKey := oauthAliasesConfigKey(aliasMeta, aliases)
+				isCurrent := store.observeConfigKeyIfSeq(scope, candidateKey, aliasReadSeq)
+				// When the alias response lacks a strong ETag (digest-only key)
+				// and has not been superseded by a newer write, pass it through
+				// so external alias edits are not masked by an older cached
+				// strong ETag. When a strong ETag is present, keep lookupConfigKey
+				// empty so lookups follow the write-sequence-guarded store key.
+				if isCurrent && !strings.HasPrefix(candidateKey, "etag:") {
+					lookupConfigKey = candidateKey
+				}
 			}
 			hasOAuthAliases = aliasErr == nil
 			break
@@ -577,7 +582,7 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 			needsAliases bool
 		}
 		pending := make([]credentialReadItem, 0, len(authResp.Files))
-		effectiveConfigKey, _ := store.resolveModelsConfigKey(scope, configKey)
+		effectiveConfigKey, _ := store.resolveModelsConfigKey(scope, lookupConfigKey)
 
 		for i, file := range authResp.Files {
 			if file.Disabled {
@@ -610,9 +615,9 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 			}
 			if needsAliases {
 				if wm, ok := credentialMetaWatermark(file); ok {
-					if cachedRules, cachedPrefix, hit := store.getMeta(scope, name, wm); hit {
-						credentialRules[i] = cachedRules
-						credentialPrefixes[i] = cachedPrefix
+					if cachedMeta, hit := store.getMeta(scope, name, wm); hit {
+						credentialRules[i] = cachedMeta.aliases
+						credentialPrefixes[i] = cachedMeta.prefix
 						needsAliases = false
 					}
 				}
@@ -661,7 +666,7 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 							itemWG.Add(2)
 							go func() {
 								defer itemWG.Done()
-								models, _, err := c.cachedAuthFileModels(ctx, item.file, configKey)
+								models, _, err := c.cachedAuthFileModels(ctx, item.file, lookupConfigKey)
 								if err != nil {
 									// Named here rather than at the aggregate, because this is the only
 									// place the file the failure belongs to is still in hand.
@@ -672,19 +677,19 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 							}()
 							go func() {
 								defer itemWG.Done()
-								rules, prefix, _, err := c.cachedCredentialCatalogMeta(ctx, item.file)
+								meta, _, err := c.cachedCredentialCatalogMeta(ctx, item.file)
 								if err != nil {
 									aliasFailures[item.index] = fmt.Errorf("auth-file %q model aliases: %w", item.file.Name, err)
 									return
 								}
-								credentialRules[item.index] = rules
-								credentialPrefixes[item.index] = prefix
+								credentialRules[item.index] = meta.aliases
+								credentialPrefixes[item.index] = meta.prefix
 							}()
 							itemWG.Wait()
 							continue
 						}
 						if item.needsModels {
-							models, _, err := c.cachedAuthFileModels(ctx, item.file, configKey)
+							models, _, err := c.cachedAuthFileModels(ctx, item.file, lookupConfigKey)
 							if err != nil {
 								failures[item.index] = fmt.Errorf("auth-file %q models: %w", item.file.Name, err)
 								continue
@@ -696,13 +701,13 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 						// read is a failed source: publishing without it would prune the hidden
 						// upstream and its rate, so the snapshot is refused instead.
 						if item.needsAliases {
-							rules, prefix, _, err := c.cachedCredentialCatalogMeta(ctx, item.file)
+							meta, _, err := c.cachedCredentialCatalogMeta(ctx, item.file)
 							if err != nil {
 								aliasFailures[item.index] = fmt.Errorf("auth-file %q model aliases: %w", item.file.Name, err)
 								continue
 							}
-							credentialRules[item.index] = rules
-							credentialPrefixes[item.index] = prefix
+							credentialRules[item.index] = meta.aliases
+							credentialPrefixes[item.index] = meta.prefix
 						}
 					}
 				}()
@@ -782,10 +787,11 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 	for idx, family := range ConfigKeyFamilies {
 		entries, err := familyEntries[idx], familyErrs[idx]
 		if err != nil {
-			// A family an older CPA release does not have is not a catalog failure.
-			if !IsMissingCapability(err) {
-				errs = append(errs, fmt.Errorf("%s: %w", family, err))
-			}
+			// CPA v8.1.29+ answers 404 {"error":"not_found"} for an unconfigured
+			// family, which configValueAtWithMeta already normalizes to (nil, nil).
+			// Any remaining error (including a plain 404/405/501 route failure)
+			// must fail the snapshot rather than silently publishing an empty family.
+			errs = append(errs, fmt.Errorf("%s: %w", family, err))
 			continue
 		}
 		for entryIndex, entry := range entries {
@@ -796,7 +802,7 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 			for _, model := range entry.Models {
 				identities = append(identities, model.Name, model.Alias)
 			}
-			addProvider(ConfiguredModelProvider{ID: fmt.Sprintf("%s-%d", family, entryIndex), Family: string(family), Prefix: entry.Prefix, EndpointHost: pricingEndpointHost(entry.BaseURL), Channel: string(family), Priority: priorityOf(entry.Priority), Routes: configuredModelRoutes(entry.Models, entry.Prefix), ExcludedModels: entry.ExcludedModels}, identities)
+			addProvider(ConfiguredModelProvider{ID: fmt.Sprintf("%s-%d", family, entryIndex), Family: string(family), Prefix: entry.Prefix, EndpointHost: pricingEndpointHost(entry.ProviderRuntimeView().BaseURL), Channel: string(family), Priority: priorityOf(entry.Priority), Routes: configuredModelRoutes(entry.Models, entry.Prefix), ExcludedModels: entry.ExcludedModels}, identities)
 			for _, m := range entry.Models {
 				name := strings.TrimSpace(m.Name)
 				if name != "" {
@@ -813,7 +819,7 @@ func (c *Client) listConfiguredModelSnapshot(ctx context.Context, maxModelReads 
 	if oaiErr != nil {
 		errs = append(errs, fmt.Errorf("openai-compatibility: %w", oaiErr))
 	} else {
-		for entryIndex, entry := range oaiResp.Entries {
+		for entryIndex, entry := range oaiEntries {
 			if entry.Disabled {
 				continue
 			}

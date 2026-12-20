@@ -36,6 +36,7 @@
     {
       "id": "ag_Coding_bucket_0_0",
       "label": "Coding · 每周限制 (Weekly)",
+      "group": "Coding",
       "scope": "group",
       "used_percent": 60,
       "remaining_percent": 40,

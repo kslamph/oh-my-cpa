@@ -1,8 +1,3 @@
-.config-shell-band {
-  --config-shell-width: 1168px;
-  width: min(100%, var(--config-shell-width));
-  margin-inline: auto;
-}
 .config-notice { margin-bottom: 16px; }
 .config-toolbar-actions {
   display: flex;
@@ -17,14 +12,17 @@
   width: 280px;
   min-width: 160px;
 }
-/* Balanced workbench: aligned to `.config-shell-band` alongside the toolbar above it. Up to 1416px
-   content width it holds the section rail and the 920px column; from 1416px it carries the card
-   outline as its third track without narrowing the cards column below 920px. */
+/* The workbench spans the page frame under the toolbar, so the section rail stands under the title
+   and, once the frame is wide enough for a third track, the card outline stands under the save
+   action. The settings column between them grows to `--config-column`, the form measure, and then
+   centres in its track: past that measure a row's label and its control drift too far apart to
+   read as one setting. The track sizes are declared on `.config-page` (index.css) so the route's
+   loading frame draws the same tracks. */
 .config-workbench {
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr);
+  grid-template-columns: var(--config-rail) minmax(0, 1fr);
   align-items: start;
-  gap: 32px;
+  gap: var(--config-gap);
 }
 .config-section-nav {
   grid-column: 1;
@@ -44,19 +42,21 @@
   justify-content: space-between;
   gap: 10px;
   width: 100%;
-  padding: 9px 12px;
+  height: var(--config-nav-row);
+  padding: 0 12px;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--muted);
+  color: var(--fg-2);
   font: inherit;
   font-size: var(--text-body);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
 }
-/* The section nav is a rail like the console's own: hover and the current section are washes of
-   the ink, and the current one takes the text colour at weight 500. */
+/* The section nav is a rail like the console's own: resting labels take `--fg-2` with fixed 16px
+   muted glyphs, hover and the current section are washes of the ink, and the current one takes
+   full foreground ink at weight 500. */
 .config-nav-btn:hover {
   color: var(--fg);
   background: color-mix(in srgb, var(--fg) 5%, transparent);
@@ -70,12 +70,31 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: 1 1 auto;
   min-width: 0;
+}
+.config-nav-btn-left > .omc-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  font-size: var(--text-title);
+  color: var(--muted);
+  transition: color var(--motion-fast) var(--ease-standard);
+}
+.config-nav-btn:is(:hover, .is-active) .config-nav-btn-left > .omc-icon {
+  color: var(--fg);
+}
+.config-nav-btn-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .config-main {
   grid-column: 2;
   display: block;
-  max-width: 920px;
+  max-width: var(--config-column);
   min-width: 0;
 }
 .config-section-header {
@@ -108,7 +127,7 @@
   scrollbar-width: none;
 }
 .config-outline-track {
-  --outline-row: 38px;
+  --outline-row: var(--config-nav-row);
   --outline-gap: 3px;
   position: relative;
 }
@@ -242,7 +261,8 @@
   line-height: var(--leading-normal);
   margin-top: 2px;
 }
-.settings-field-desc.is-warn {
+.settings-field-desc.is-warn,
+.settings-toggle-desc.is-warn {
   color: var(--warn);
 }
 .settings-field-error {
@@ -327,19 +347,21 @@
   font-size: var(--text-body);
   border-radius: var(--radius-md);
 }
+/* The outline joins as a third track once both rails fit beside a settings column of the form
+   measure (216 + 32 + 920 + 32 + 216). */
 @container config-page (min-width: 1416px) {
-  .config-shell-band {
-    --config-shell-width: 1416px;
-  }
   .config-main {
     display: grid;
-    grid-template-columns: minmax(0, 920px) 216px;
-    column-gap: 32px;
+    grid-template-columns: minmax(0, 1fr) var(--config-rail);
+    column-gap: var(--config-gap);
     align-items: start;
     max-width: none;
   }
   .config-main > :not(.config-outline) {
     grid-column: 1;
+    justify-self: center;
+    width: 100%;
+    max-width: var(--config-column);
   }
   .config-outline {
     display: block;
@@ -363,12 +385,6 @@
     min-width: 140px;
   }
 }
-@media (max-width: 1100px) {
-  .config-workbench {
-    grid-template-columns: 200px minmax(0, 1fr);
-    gap: 24px;
-  }
-}
 @media (max-width: 900px) {
   .config-workbench {
     grid-template-columns: 1fr;
@@ -389,7 +405,16 @@
   }
   .config-nav-btn {
     width: auto;
+    height: 34px;
     white-space: nowrap;
+  }
+  .config-nav-btn-left,
+  .config-nav-btn-label {
+    flex: none;
+  }
+  .config-nav-btn-label {
+    overflow: visible;
+    text-overflow: clip;
   }
   .config-toolbar-actions {
     width: 100%;

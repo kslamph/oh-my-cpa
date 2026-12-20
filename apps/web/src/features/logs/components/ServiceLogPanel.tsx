@@ -5,11 +5,15 @@ import { Button } from '@/shared/components/ui/button';
 import dayjs from '../../../shared/utils/time';
 import { PauseCircleOutlined, PlayCircleOutlined } from '../../../shared/components/icons';
 import { useT } from '../../../shared/i18n';
+import { useIsPhoneViewport } from '../../../shared/hooks/useIsPhoneViewport';
+import { usePreference } from '../../../shared/hooks/usePreference';
 import { useServiceLogTail } from '../../../shared/hooks/useServiceLogTail';
-import { SERVICE_LOG_LEVELS, type ServiceLogRecord } from '../../../shared/types/logs';
+import {
+  DEFAULT_SERVICE_LOG_FILTERS, parseServiceLogFilters, SERVICE_LOG_FILTERS_PREFERENCE,
+  SERVICE_LOG_LEVELS, type ServiceLogRecord,
+} from '../../../shared/types/logs';
 import { RefreshButton } from '../../../shared/components/common/RefreshButton';
-import { CopyButton } from '../../../shared/components/common/CopyButton';
-import { LogList } from './LogList';
+import { LogList, LogWrapButton } from './LogList';
 import styles from './Logs.module.css';
 import { LoadFailure, Notice } from '../../../shared/components/feedback';
 import { SearchInput } from '../../../shared/components/common/SearchInput';
@@ -17,8 +21,6 @@ import { Toolbar } from '../../../shared/components/common/Toolbar';
 import './logs.css';
 import { Tooltip } from '../../../shared/components/common/Tooltip';
 
-
-type ServiceLogLevel = (typeof SERVICE_LOG_LEVELS)[number];
 
 /** How many fields a collapsed row shows before the rest wait for the expanded view. */
 const INLINE_ATTRS = 4;
@@ -32,31 +34,28 @@ function recordJSON(record: ServiceLogRecord): string {
   );
 }
 
-const ServiceLogLine: React.FC<{ record: ServiceLogRecord; isOpen: boolean }> = ({ record, isOpen }) => {
+const ServiceLogLine: React.FC<{ record: ServiceLogRecord }> = ({ record }) => {
   useTimeZone();
-  const t = useT();
   const attrs = record.attrs ?? [];
   return (
     <>
-      <div className="log-line">
+      <div className="log-header">
         <span className="log-time">{dayjs(record.logged_at_ms).format('MM-DD HH:mm:ss.SSS')}</span>
         <span className={`log-level is-${record.level}`}>{record.level}</span>
+      </div>{' '}
+      <div className="log-content">
         <span className={styles['service-message']}>{record.message}</span>
         {attrs.slice(0, INLINE_ATTRS).map((attr) => (
-          <span key={attr.key} className={styles['service-attr']}>
-            <span className={styles['service-attr-key']}>{attr.key}=</span>{attr.value}
-          </span>
+          <React.Fragment key={attr.key}>
+            {' '}
+            <span className={styles['service-attr']}>
+              <span className={styles['service-attr-key']}>{attr.key}=</span>{attr.value}
+            </span>
+          </React.Fragment>
         ))}
+        {' '}
         {attrs.length > INLINE_ATTRS && <span className={styles['service-attr']}>+{attrs.length - INLINE_ATTRS}</span>}
       </div>
-      {isOpen && (
-        // The copy control sits inside a row that toggles on click, so it keeps its
-        // click to itself.
-        <div className={styles['service-detail']} onClick={(event) => event.stopPropagation()} role="presentation">
-          <pre className="log-raw">{recordJSON(record)}</pre>
-          <CopyButton text={recordJSON(record)} label={t('logs.copy_record')} className={styles['service-copy']} />
-        </div>
-      )}
     </>
   );
 };
@@ -69,9 +68,12 @@ const ServiceLogLine: React.FC<{ record: ServiceLogRecord; isOpen: boolean }> = 
 export const ServiceLogPanel: React.FC = () => {
   useTimeZone();
   const t = useT();
-  const tail = useServiceLogTail(true);
+  const filters = usePreference(SERVICE_LOG_FILTERS_PREFERENCE, DEFAULT_SERVICE_LOG_FILTERS, parseServiceLogFilters);
+  const tail = useServiceLogTail(filters.ready);
   const [search, setSearch] = React.useState('');
-  const [levels, setLevels] = React.useState<ServiceLogLevel[]>([]);
+  const isPhone = useIsPhoneViewport();
+  const { levels, wrapLines } = filters.value;
+  const isWrapped = wrapLines ?? isPhone;
 
   const rows = React.useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -95,19 +97,24 @@ export const ServiceLogPanel: React.FC = () => {
           onChange={setSearch}
         />
         <div className="logs-levels">
-          {SERVICE_LOG_LEVELS.map((level) => (
-            <button
-              key={level}
-              type="button"
-              aria-pressed={levels.includes(level)}
-              className={`log-level-chip is-${level}${levels.includes(level) ? ' is-active' : ''}`}
-              onClick={() => setLevels((current) => (current.includes(level)
-                ? current.filter((item) => item !== level)
-                : [...current, level]))}
-            >
-              {level}
-            </button>
-          ))}
+          {SERVICE_LOG_LEVELS.map((level) => {
+            const isSelected = levels.includes(level);
+            return (
+              <button
+                key={level}
+                type="button"
+                disabled={!filters.loaded}
+                aria-pressed={isSelected}
+                className={`log-level-chip is-${level}${isSelected ? ' is-active' : ''}`}
+                onClick={() => void filters.set({
+                  ...filters.value,
+                  levels: isSelected ? levels.filter((item) => item !== level) : [...levels, level],
+                })}
+              >
+                {level}
+              </button>
+            );
+          })}
         </div>
         <div className={styles['toolbar-summary']}>
           <MetaLine className="logs-counts">
@@ -125,12 +132,18 @@ export const ServiceLogPanel: React.FC = () => {
                 aria-label={tail.paused ? t('logs.resume') : t('logs.pause')}
               />
             </Tooltip>
+            <LogWrapButton
+              isWrapped={isWrapped}
+              disabled={!filters.loaded}
+              onClick={() => void filters.set({ ...filters.value, wrapLines: !isWrapped })}
+            />
             <RefreshButton label={t('logs.reload')} onRefresh={tail.reload} />
           </div>
         </div>
       </Toolbar>
 
       <div className="logs-tail">
+        {filters.error != null && <LoadFailure className="logs-alert" title={t('common.load_failed_title')} error={filters.error} onRetry={filters.retry} />}
         {tail.phase === 'off' && <Notice className="logs-alert" tone="info" title={t('logs.service_off')} />}
         {tail.phase === 'error' && (
           <LoadFailure className="logs-alert" title={t('logs.service_failed')} detail={tail.message} onRetry={tail.reload} />
@@ -140,9 +153,12 @@ export const ServiceLogPanel: React.FC = () => {
             items={rows}
             itemKey={(record) => `${tail.startedAtMS ?? 0}-${record.seq}`}
             isLoading={tail.phase === 'pending' && tail.records.length === 0}
+            isWrapped={isWrapped}
             emptyText={tail.records.length > 0 ? t('logs.filter_empty') : t('logs.service_empty')}
             header={tail.hasGap ? <div className={styles['service-gap']}>{t('logs.service_gap')}</div> : undefined}
-            renderItem={(record, isOpen) => <ServiceLogLine record={record} isOpen={isOpen} />}
+            renderItem={(record) => <ServiceLogLine record={record} />}
+            formatDetail={recordJSON}
+            copyLabel={t('logs.copy_record')}
           />
         )}
       </div>

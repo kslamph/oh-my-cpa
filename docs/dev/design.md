@@ -31,8 +31,8 @@ is not guaranteed to hold a label.
 
 ## Visual language
 
-The navigation sits on a canvas; the working page is one inset rounded panel.
-Surfaces are edged by soft layered shadows rather than drawn borders (see
+The navigation sits on a canvas; the working page is one inset rounded panel, laid out on the
+[page frame](#page-frame). Surfaces are edged by soft layered shadows rather than drawn borders (see
 [Edges and elevation](#edges-and-elevation)). Group related content through enclosure rather
 than a stack of headings and dividers.
 
@@ -67,6 +67,68 @@ the blends they produce, on row, hover and selection fills, so every reading bet
 keeps its contrast; the cache-rate ramp holds only its two stops and promises nothing
 about the blends between them.
 
+## Page frame
+
+Every page stands on one frame inside the panel: a gutter (`--page-gutter`, which narrows when the
+sidebar becomes a sheet and again on a phone) and a measure (`--page-max`) that the content fills
+before it centres. The measure is the width a band of tiles, a table row or a row of figures can
+run before the eye loses the line between its first column and its last: about 110 body steps. A
+wider window adds even air on both sides of the frame, never longer rows: a frame as wide as a 2K
+screen put a credential's name and its quota a screen apart and flattened the page into one long
+scan.
+
+The top bar is shell chrome anchored to the full width of the content panel rather than capped to a
+page measure. Keeping `.app-header-frame` full-width keeps the sidebar toggle and breadcrumb beside
+the rail seam and pins the global tools to the trailing corner across every route — standard pages,
+narrow forms (`is-form`), the wide request log (`is-wide`) and full-bleed workspaces (Agent,
+Playground, plugin pages) — so shell controls never float into open space on 2K/4K screens or jump
+horizontally when moving between routes. Its inline padding subtracts the ghost button's 8px inset
+from `--page-gutter`, so on standard desktop screens where the frame fills the panel the toggle's
+glyph still stands over the page title's first letter.
+
+A page reads the measure of its kind, all centred on the panel's axis:
+
+| Page | Measure |
+| --- | --- |
+| A workspace of tiles, lists, tables or charts | The frame (`--page-max`); grids gain columns inside it through `auto-fill` tracks or container queries |
+| A page of one-line preferences (OMC Settings) | The form measure (`is-form`, `--page-form-max`, about 70 body steps), one column read top to bottom |
+| The configuration workbench | The frame: section rail and card outline at its edges (`--config-rail`, scaling with the optical tier, both rails sharing `--config-nav-row`), the settings column at the form measure centred between them |
+| The request list, a dozen columns that each hold a whole value | The wide measure (`is-wide`, `--page-wide-max`, about 135 body steps), still centred; its spare room widens the gaps and the provider column (`requestSpareRoom`) |
+
+A row with its label at one end and its control at the other never spans more than the form
+measure, and a form never splits into side-by-side columns of groups, which turns one downward read
+into a zigzag. Wide behaviour inside a page comes from container queries rather than new viewport
+breakpoints; the shell's own widths stay 900px and 640px (see
+[Small screens](#small-screens-keyboard-and-touch)). A page root never sets a width of its own: it
+takes a measure modifier on `.terminal-page` (`is-form`, `is-wide`), which its loading frame takes
+too, and a logic test holds every page root to that.
+
+## Optical scale
+
+A window 2200px or wider is a desktop screen of about 2K or more at 100% scaling. Its pixels are
+smaller than a 1080p monitor's (about 109 against 92 per inch at the usual 27 and 24 inches) and it
+is read from arm's length, so the console's reading size reads a step smaller there than on a
+laptop or a 1080p screen. That window takes the large optical tier: `LARGE_TIER_QUERY` and
+`TEXT_LARGE` in [`typography.ts`](../../apps/web/src/shared/theme/typography.ts), and the one block
+under that query in [`index.css`](../../apps/web/src/index.css), which raises the six `--text-*` steps,
+the three page measures and the configuration workbench rail (`--config-rail`).
+
+Every step grows by about a thirteenth (the reading size by one pixel) and lands on a whole pixel,
+so no glyph renders between two sizes, and each step keeps its rank against its neighbours. The page
+measures grow in the body step's proportion, so a line keeps its length in characters and a 2K
+screen shows the same page larger rather than a longer one. Controls keep their 32px and 28px
+heights: one pixel more text in a 32px control is still the conventional desktop pairing, and every
+row, toolbar and title line is built on the 32px line.
+A 1920px window keeps the standard tier, because a 1080p monitor's larger pixels already draw the
+reading size comfortably.
+
+Everything that draws text follows the tier from the stylesheet. Tailwind's `text-*` steps and the
+`--text-*` properties change with it; SVG chart text inherits the `text-caption` of its chart
+container rather than naming a size; a canvas label or the code editor reads `textSize` (or
+`useTextSize`) when it draws, and the request list, whose columns are counted in characters at the
+standard scale, draws its tracks at the tier's ratio while it stores and folds them at the standard
+one. Only an exported image keeps the standard `TEXT`, since it is read on another screen.
+
 ## Typography
 
 The console ships no typeface. Each role defaults to the platform's own stack, chosen before the
@@ -94,9 +156,10 @@ There are two font roles, and **semantic identity — not whether a string conta
   a numeric KPI, counter or date.
 
 The scale has six sizes named by role - `caption` 12, `body` 13, `title` 16, `heading` 20,
-`figure` 24, `display` 32 - three weights (400, 500 for a label that must hold beside a value,
+`figure` 24, `display` 32, each a little larger on the [large optical tier](#optical-scale) - three weights (400, 500 for a label that must hold beside a value,
 600 for titles and figures), three leadings and three trackings; `index.css` documents each step
-and `TEXT` in `theme/typography.ts` carries the sizes to charts and editors. A stylesheet names a
+and `TEXT` in `theme/typography.ts` carries the sizes to canvas painters, the editor and exported
+images. A stylesheet names a
 step, never a length: the only literal sizes are icon glyphs drawn from a font, marked
 `/* glyph */`. A logic test holds every stylesheet and Tailwind class to the scale and the two
 roles.
@@ -396,13 +459,54 @@ are, so the grid scans across as well as down.
 
 Places are fixed so the reader learns them once: the switch is always bottom right, the menu
 always top right, the state always bottom left. A card is not pressable as a whole, so it keeps
-its resting edge under the pointer and lifts only while it is in the hand. A
-featured section may draw its cards larger, never with a different anatomy.
+its resting edge under the pointer and lifts only while it is in the hand. The credential card is
+the exception: pressing it opens the credential, as pressing its row does, so it answers the
+pointer. A featured section may draw its cards larger, never with a different anatomy.
 
 The card is a summary, and its drawer is the next layer: the drawer's head states the record's
 identity once, and the sections below it hold only what the card does not. Managing a record
 opens its drawer where the reader stands, whichever grid the card is in, rather than sending the
 reader to another page to open it there.
+
+## Record signals
+
+A record that many subsystems report on, such as an OAuth credential, gathers conditions from all
+of them: its account, the gateway, its quota, its renewal, its bindings, its schedules. They are
+sorted by what they ask of the reader, not by where they came from, and each kind has one form and
+one place on every view of the record:
+
+| Kind | Answers | Form |
+| --- | --- | --- |
+| Verdict | Does it serve? | One `StatusLabel` with a few quiet words under it for why, or until when. There is exactly one, and a healthy record says so too. When something can be done about it, pressing it opens what explains it and the button that puts it right |
+| Notice | What else needs a look? | A glyph and words. One that waits for the operator takes the warning ink and comes first; one that passes by itself (a scheduled retry, a cooldown running out) takes a clock and the quiet ink. The first speaks for the record, `+n` counts the rest, and pressing it lists them all, each with its explanation and its fix |
+| Feature | What is set up on it? | A neutral glyph mark (`GlyphBadge`, `PriorityBadge`) in a fixed order; what is off, paused or not yet set up is fainter. A mark keeps its own glyph, and never takes a tone, appears or moves because something went wrong |
+| Reading | How much is left? | The meters. Numbers that cannot be trusted right now (stale, failed, switched off) step back as a whole |
+
+A condition is told once. What the verdict states is not a notice as well, and a feature in trouble
+keeps its neutral mark while the notice says what is wrong in words. The account's own message and
+its appeal link explain the verdict, whatever it is, so they are its cause and its way out rather
+than a notice beside it — except on runtime-only credentials, whose verdict carries no state and
+whose account message appears as an `account-message` notice. A spent model group leaves the record
+serving, so it is a notice that passes when its window resets, not the verdict (unless peer-pool
+capacity is unknown, in which case the verdict keeps the partial-exhaustion warning). A record that
+is switched off stays quiet: it drops operational notices (readings, cooldowns, warmup, SIWC,
+renewal retries) and keeps only its state, why it is off, and any structural file conflict; its
+drawer still shows every subsystem in full.
+
+The state is drawn on two edges, in the row and in every list of its conditions alike: each line's
+mark (the verdict's pip, each notice's glyph) stands centred in one lane at the edge, and each
+line's words, the cause's included, start after it. The marks read as one column under the pip,
+and the words as another.
+
+Notices do not move a record between the health verdicts, which count only whether records serve.
+They are found by name instead: the workspace's filter lists the ones in scope with their counts.
+
+For credentials this is decided in one pure module,
+[`credentialFacts.ts`](../../apps/web/src/features/oauth/credentialFacts.ts), and drawn by
+[`CredentialSignals.tsx`](../../apps/web/src/features/oauth/CredentialSignals.tsx) for the list, the
+cards, the phone and the drawer alike. Something new to report about a credential is one more
+entry among the notices, which also puts it in the filter, or one more mark; it never takes a new
+place on the row or a form of its own.
 
 ## Interface copy
 
@@ -499,12 +603,17 @@ card shape (`TipCard` in [`tipCard.ts`](../../apps/web/src/shared/components/com
 
 Every hint, a single phrase or a card, is hoverable, dismissible and persistent, as WCAG 2.1
 SC 1.4.13 requires: it takes pointer events, so the reader can rest on it and select or copy what
-it says; it closes one `TOOLTIP_HOVER_GRACE_MS` after the pointer has left both the trigger and the
-hint, which is also what lets the pointer reach a card at all; Escape closes it without the pointer
-moving; and a press outside both closes it. A press on the hint selects its text rather than
-dismissing it, and does not count as the trigger losing focus. A readout that follows the pointer
-opts out of pointer events, so it never blocks the marks beneath it; it answers Escape from
-wherever focus is, and a finger pins the reading it wants to keep (`StackedColumns`).
+it says; it keeps a `TOOLTIP_HOVER_GRACE_MS` fallback exit grace after the pointer has left both
+the trigger and the hint, while `Tooltip`, `DelegatedTooltipLayer` and `RequestTooltipLayer` also
+track a trigger-to-popup hover corridor that extends the grace while the pointer continues moving
+toward the popup (up to the `MAX_CORRIDOR_TRANSIT_MS` limit). During that bounded transit, `Tooltip`
+and `DelegatedTooltipLayer` coordinate through the shared tooltip group to defer competing sibling
+triggers, whereas `RequestTooltipLayer` defers switches locally between its own request cells
+without registering corridor protection in the shared group; Escape closes any open hint (and
+cancels a pending deferred handoff) without the pointer moving; and a press outside both closes it. A press on the hint selects its text rather than dismissing it, and does
+not count as the trigger losing focus. A readout that follows the pointer opts out of pointer
+events, so it never blocks the marks beneath it; it answers Escape from wherever focus is, and a
+finger pins the reading it wants to keep (`StackedColumns`).
 
 In a card the labels sit in the secondary ink and the values right-aligned and tabular; a value may
 take a tone (`up`/`down` for a change, `warn`/`danger` for a degraded or failing reading) and how a

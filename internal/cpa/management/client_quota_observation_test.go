@@ -58,7 +58,7 @@ func TestUpdateClientKeyAccessWritesKeysThenReplacesOrRemovesTheMapping(t *testi
 		t.Fatal(err)
 	}
 	want := []string{
-		"GET /v0/management/config.yaml",
+		"GET /v8/management/config.yaml",
 		"PATCH /v8/management/config",
 		"PUT /v8/management/config/access/api-key-model-access",
 	}

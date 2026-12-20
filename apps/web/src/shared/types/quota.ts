@@ -3,6 +3,7 @@ import { ManagementQuotaObservation } from './managementAuthFile';
 export interface QuotaWindow {
   id: string;
   label: string;
+  group?: string;
   kind?: 'five_hour' | 'weekly' | 'daily' | 'monthly' | 'credit_usage' | 'model_scoped' | 'custom';
   /**
    * Which set of limits a window belongs to. `standard` is the credential's plan, `model` and
@@ -16,6 +17,7 @@ export interface QuotaWindow {
   limit?: number;
   used_percent?: number;
   remaining_percent?: number;
+  unlimited?: boolean;
   reset_at_ms?: number;
   reset_label?: string;
   period_hours?: number;
@@ -266,7 +268,7 @@ export interface QuotaRefreshAttempt {
 
 export interface QuotaAutoPause {
   is_active: boolean;
-  reason_window?: 'five_hour' | 'weekly' | string;
+  reason_window?: 'five_hour' | 'weekly' | 'monthly' | string;
   used_percent: number;
   threshold_percent: number;
   paused_at_ms: number;

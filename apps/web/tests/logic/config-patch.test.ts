@@ -8,6 +8,7 @@ import { parseDocument } from 'yaml';
 
 import { getFieldSemanticValue, isConfigSemanticallyEqual, updateFieldWithBaseline } from '../../src/features/config/components/configDirty.ts';
 import { computeConfigChanges, rebaseDraft } from '../../src/features/config/components/configPatch.ts';
+import { visualDiff } from '../../src/features/config/components/configDiff.ts';
 import {
   findRe2PatternProblem,
   patternRulesRowsToWire,
@@ -22,6 +23,7 @@ import {
   trimGoSpace,
   validateConfigScalarFields,
   validateConfigStringFields,
+  validateCooldownStatusCode,
   validateHttpHeaderValue,
   validateMin100msDuration,
   validateTrimmedPositiveDuration,
@@ -225,6 +227,20 @@ for (const setting of [
     // CPA owns case folding and thinking-suffix normalization; transport raw model IDs.
     edited: ['claude-fable-5-2', 'Claude-Opus-4-6(high)'],
   },
+  {
+    id: 'codexExtraUserAgents',
+    groupId: 'grp_codex_behavior',
+    path: ['client', 'codex', 'extra-user-agents'],
+    yaml: `${SERVER_YAML}client:
+    codex:
+        optimize-multi-agent-v2: true
+        enable-apply-patch: true
+        extra-user-agents: [orca_desktop] # keep sibling settings
+`,
+    initial: ['orca_desktop'],
+    // CPA handles trimming, deduplication, and case-insensitive prefix matching.
+    edited: ['orca_desktop', 'orca_desktop/'],
+  },
 ]) {
   test(`${setting.id} reads, replaces and clears a list without changing sibling settings`, () => {
     const listField = field(setting.id);
@@ -260,6 +276,54 @@ for (const setting of [
     assert.equal(draft.toString(), server.toString(), 'reverting restores the original nodes and comments');
   });
 }
+
+test('codexExtraUserAgents sits beside client.codex fields, omits empty defaults, and removes the key when cleared', () => {
+  const extraUaField = field('codexExtraUserAgents');
+  assert.equal(extraUaField.sectionId, 'providers');
+  assert.equal(extraUaField.type, 'string_list');
+  assert.equal(extraUaField.labelKey, 'cfg.f_codex_extra_user_agents');
+  assert.equal(extraUaField.descKey, 'cfg.f_codex_extra_user_agents_desc');
+  assert.deepEqual(extraUaField.yamlPath, ['client', 'codex', 'extra-user-agents']);
+  assert.equal(extraUaField.legacyYamlPath, undefined);
+  assert.equal(extraUaField.defaultValue, undefined);
+  assert.equal(extraUaField.placeholder, 'orca_desktop');
+  assert.ok(extraUaField.keywords?.includes('codex'));
+  assert.ok(extraUaField.keywords?.includes('user-agent'));
+  assert.ok(extraUaField.keywords?.includes('originator'));
+
+  const codexGroup = CONFIG_GROUPS.find((group) => group.id === 'grp_codex_behavior');
+  assert.ok(codexGroup);
+  assert.equal(
+    codexGroup.fieldIds.indexOf('codexExtraUserAgents'),
+    codexGroup.fieldIds.indexOf('codexEnableApplyPatch') + 1,
+  );
+
+  // Absent client section materializes client.codex on add and prunes empty ancestors on clear.
+  const bareServer = parseDocument(SERVER_YAML);
+  const bareDraft = bareServer.clone();
+  assert.equal(getFieldSemanticValue(bareServer, extraUaField), undefined);
+  updateFieldWithBaseline(bareDraft, bareServer, extraUaField, []);
+  assert.deepEqual(computeConfigChanges(bareServer, bareDraft), []);
+  assert.equal(bareDraft.toString(), bareServer.toString());
+
+  updateFieldWithBaseline(bareDraft, bareServer, extraUaField, ['orca_desktop', 'orca_desktop/']);
+  assert.deepEqual(computeConfigChanges(bareServer, bareDraft), [
+    { path: ['client'], value: { codex: { 'extra-user-agents': ['orca_desktop', 'orca_desktop/'] } } },
+  ]);
+  updateFieldWithBaseline(bareDraft, bareServer, extraUaField, []);
+  assert.equal(bareDraft.has('client'), false);
+  assert.equal(bareDraft.toString(), bareServer.toString());
+
+  // Existing explicit empty list stays clean until modified, and clearing removes the key.
+  const explicitEmptyYaml = 'client:\n  codex:\n    extra-user-agents: []\n';
+  const emptyServer = parseDocument(explicitEmptyYaml);
+  const emptyDraft = emptyServer.clone();
+  assert.deepEqual(getFieldSemanticValue(emptyServer, extraUaField), []);
+  assert.equal(isConfigSemanticallyEqual(emptyDraft, emptyServer, ALL_CONFIG_FIELDS), true);
+  updateFieldWithBaseline(emptyDraft, emptyServer, extraUaField, []);
+  assert.equal(emptyDraft.toString(), explicitEmptyYaml);
+  assert.deepEqual(computeConfigChanges(emptyServer, emptyDraft), []);
+});
 
 test('a draft is carried over onto a newer baseline without undoing what it did not see', () => {
   const base = parseDocument(SERVER_YAML);
@@ -870,6 +934,75 @@ test('Claude upstream request compression sits beside server-side-fallback, has 
   updateFieldWithBaseline(bareDraft, bareServer, compressionField, false);
   assert.equal(bareDraft.has('upstream'), false);
   assert.equal(bareDraft.toString(), bareServer.toString());
+});
+
+test('Codex video reads sits beside video-result-auth-cache-ttl, invents no sibling key, and writes multimedia.codex-video', () => {
+  const codexVideoField = field('codexVideo');
+  assert.equal(codexVideoField.sectionId, 'network');
+  assert.equal(codexVideoField.type, 'switch');
+  assert.equal(codexVideoField.defaultValue, false);
+  assert.equal(codexVideoField.labelKey, 'cfg.f_codex_video');
+  assert.equal(codexVideoField.descKey, 'cfg.f_codex_video_desc');
+  assert.deepEqual(codexVideoField.yamlPath, ['multimedia', 'codex-video']);
+  assert.equal(codexVideoField.legacyYamlPath, undefined);
+  assert.deepEqual(codexVideoField.keywords, ['codex', 'video', 'mp4', 'files', 'experimental']);
+
+  const networkFlagsGroup = CONFIG_GROUPS.find((group) => group.id === 'grp_network_flags');
+  assert.ok(networkFlagsGroup);
+  assert.equal(
+    networkFlagsGroup.fieldIds.indexOf('codexVideo'),
+    networkFlagsGroup.fieldIds.indexOf('videoResultAuthCacheTTL') + 1,
+  );
+  assert.deepEqual(
+    ALL_CONFIG_FIELDS.filter((item) => item.yamlPath[0] === 'multimedia').map((item) => item.yamlPath.join('.')),
+    [
+      'multimedia.disable-image-generation',
+      'multimedia.gpt-image-2-base-model',
+      'multimedia.video-result-auth-cache-ttl',
+      'multimedia.codex-video',
+    ],
+  );
+
+  // Absent multimedia section materializes multimedia.codex-video on enable and prunes empty ancestor on revert.
+  const bareServer = parseDocument(SERVER_YAML);
+  const bareDraft = bareServer.clone();
+  assert.equal(getFieldSemanticValue(bareServer, codexVideoField), false);
+  updateFieldWithBaseline(bareDraft, bareServer, codexVideoField, false);
+  assert.deepEqual(computeConfigChanges(bareServer, bareDraft), []);
+  assert.equal(bareDraft.toString(), bareServer.toString());
+
+  updateFieldWithBaseline(bareDraft, bareServer, codexVideoField, true);
+  assert.deepEqual(computeConfigChanges(bareServer, bareDraft), [
+    { path: ['multimedia'], value: { 'codex-video': true } },
+  ]);
+  updateFieldWithBaseline(bareDraft, bareServer, codexVideoField, false);
+  assert.equal(bareDraft.has('multimedia'), false);
+  assert.equal(bareDraft.toString(), bareServer.toString());
+
+  // Existing multimedia siblings stay intact while leaf edits patch only multimedia.codex-video.
+  const multimediaYaml = `${SERVER_YAML}multimedia:
+    video-result-auth-cache-ttl: 3h # keep sibling
+`;
+  const server = parseDocument(multimediaYaml);
+  const draft = server.clone();
+  updateFieldWithBaseline(draft, server, codexVideoField, true);
+  assert.deepEqual(computeConfigChanges(server, draft), [
+    { path: ['multimedia', 'codex-video'], value: true },
+  ]);
+  assert.equal(draft.getIn(['multimedia', 'video-result-auth-cache-ttl']), '3h');
+  assert.equal(draft.toString().includes('# keep sibling'), true);
+
+  const readback = parseDocument(draft.toString());
+  assert.equal(getFieldSemanticValue(readback, codexVideoField), true);
+
+  const disabledDraft = readback.clone();
+  updateFieldWithBaseline(disabledDraft, readback, codexVideoField, false);
+  assert.deepEqual(computeConfigChanges(readback, disabledDraft), [
+    { path: ['multimedia', 'codex-video'], value: false },
+  ]);
+
+  updateFieldWithBaseline(draft, server, codexVideoField, false);
+  assert.equal(draft.toString(), server.toString());
 });
 
 test('Devin model-level cooling round-trips on the v8 path and restores omitted and explicit baselines', () => {
@@ -2502,7 +2635,7 @@ test('KV store sync-mode, sync-interval (>=100ms), and ttl-refresh-threshold ([0
   assert.equal(parseStrictFiniteNumber('0.'), 0);
   assert.equal(parseStrictFiniteNumber('-0'), 0);
   assert.equal(parseStrictFiniteNumber('1e-1'), 0.1);
-  for (const unparsed of ['', '   ', '.', '-', '+', '-.', '1e', '1e-', 'abc', '0x0', 'NaN', 'Infinity', '1e309']) {
+  for (const unparsed of ['', '   ', '.', '-', '+', '-.', '1e', '1e-', 'abc', '0x0', 'NaN', 'Infinity', '1e309', `${'1'.repeat(40000)}x`]) {
     assert.equal(parseStrictFiniteNumber(unparsed), null, `expected unparsed null: ${JSON.stringify(unparsed)}`);
   }
 
@@ -2718,4 +2851,194 @@ test('Meta upstream connection pool computes sparse patches and rebases cleanly 
   assert.equal(rebased.getIn(enabled.yamlPath), true);
   assert.equal(rebased.hasIn(idleTimeout.yamlPath), false);
   assert.equal(rebased.getIn(maxIdle.yamlPath), 0);
+});
+
+test('visualDiff masks replaced, added, context, collection, caller-key, and proxy credentials without altering non-secret diffs', () => {
+  const baseline = parseDocument([
+    'access:',
+    '  api-keys:',
+    '    - sk-caller-key-context',
+    'server:',
+    '  port: 8317',
+    '  github-token: __OMCPA_UNCHANGED__',
+    'requests:',
+    '  proxy-url: http://proxy.example:3128',
+    'oauth:',
+    '  providers:',
+    '    google-ultra:',
+    '      client-id: pub-client',
+    '      client-secret: __OMCPA_UNCHANGED__',
+    'upstream:',
+    '  codex:',
+    '    live-media-relay:',
+    '      ice-servers:',
+    '        - urls:',
+    '            - turn:relay.example:3478',
+    '          username: __OMCPA_UNCHANGED__',
+    '          credential: __OMCPA_UNCHANGED__',
+    '',
+  ].join('\n'));
+
+  const diff = visualDiff(baseline, [
+    { path: ['server', 'port'], value: 8318 },
+    { path: ['requests', 'proxy-url'], value: 'http://user:proxy-pass@proxy.example:3128?token=qsecret' },
+    { path: ['oauth', 'providers', 'google-ultra', 'client-secret'], value: 'GOCSPX-plain-secret' },
+    {
+      path: ['upstream', 'codex', 'live-media-relay', 'ice-servers'],
+      value: [
+        { urls: ['turn:relay.example:3478'], username: '__OMCPA_UNCHANGED__', credential: 'turn-plain-secret' },
+      ],
+    },
+  ]);
+
+  const allText = diff.hunks.flat().map((line) => `${line.kind}:${line.text}`).join('\n');
+  assert.ok(allText.includes('context:    - ••••••••'));
+  assert.ok(allText.includes('removed:  port: 8317'));
+  assert.ok(allText.includes('added:  port: 8318'));
+  assert.ok(allText.includes('context:  github-token: ••••••••'));
+  assert.ok(allText.includes('added:  proxy-url: http://••••••••@proxy.example:3128?••••••••'));
+  assert.ok(allText.includes('removed:      client-secret: ••••••••'));
+  assert.ok(allText.includes('added:      client-secret: ••••••••'));
+  assert.ok(allText.includes('context:          username: ••••••••'));
+  assert.ok(allText.includes('removed:          credential: ••••••••'));
+  assert.ok(allText.includes('added:          credential: ••••••••'));
+  for (const leaked of ['sk-caller-key-context', 'GOCSPX-plain-secret', 'turn-plain-secret', 'proxy-pass', 'qsecret', '__OMCPA_UNCHANGED__']) {
+    assert.ok(!allText.includes(leaked), `preview leaked ${leaked}:\n${allText}`);
+  }
+
+  // Schemeless and malformed scheme-qualified proxy URLs keep host/scheme while masking credentials and query/fragment.
+  const schemelessDiff = visualDiff(
+    parseDocument('requests:\n  proxy-url: proxy.example:3128\n'),
+    [{ path: ['requests', 'proxy-url'], value: 'proxy.example:3128?token=a@b-secret' }],
+  );
+  const schemelessText = schemelessDiff.hunks.flat().map((line) => `${line.kind}:${line.text}`).join('\n');
+  assert.ok(schemelessText.includes('added:  proxy-url: proxy.example:3128?••••••••'));
+  assert.ok(!schemelessText.includes('b-secret'));
+
+  const malformedProxyDiff = visualDiff(
+    parseDocument('requests:\n  proxy-url: http://proxy.example:3128\n'),
+    [{ path: ['requests', 'proxy-url'], value: 'http://user:proxy-pass@host:bad/path?token=a@b-secret' }],
+  );
+  const malformedProxyText = malformedProxyDiff.hunks.flat().map((line) => `${line.kind}:${line.text}`).join('\n');
+  assert.ok(malformedProxyText.includes('added:  proxy-url: http://••••••••@host:bad/path?••••••••'));
+  assert.ok(!malformedProxyText.includes('proxy-pass'));
+  assert.ok(!malformedProxyText.includes('b-secret'));
+
+  // Legacy top-level caller api-keys stay masked in context while v8 provider maps keep non-secret fields readable.
+  const legacyDiff = visualDiff(
+    parseDocument('api-keys:\n  - sk-legacy-caller\nport: 8317\n'),
+    [{ path: ['port'], value: 8318 }],
+  );
+  const legacyText = legacyDiff.hunks.flat().map((line) => line.text).join('\n');
+  assert.ok(legacyText.includes('- ••••••••'));
+  assert.ok(!legacyText.includes('sk-legacy-caller'));
+
+  const v8ProvidersDiff = visualDiff(
+    parseDocument('api-keys:\n  openai:\n    - api-key: __OMCPA_UNCHANGED__\n      base-url: https://api.example.com\n'),
+    [{ path: ['api-keys', 'openai'], value: [{ 'api-key': 'sk-upstream-new', 'base-url': 'https://api2.example.com' }] }],
+  );
+  const v8ProvidersText = v8ProvidersDiff.hunks.flat().map((line) => `${line.kind}:${line.text}`).join('\n');
+  assert.ok(v8ProvidersText.includes('added:      base-url: https://api2.example.com'));
+  assert.ok(!v8ProvidersText.includes('sk-upstream-new'));
+
+  // Non-map baselines and duplicate object references in a patch never throw or emit YAML anchors.
+  const shared = { name: 'gpt-5' };
+  const scalarDiff = visualDiff(parseDocument('scalar-baseline'), [{ path: ['items'], value: [shared, shared] }]);
+  const scalarText = scalarDiff.hunks.flat().map((line) => line.text).join('\n');
+  assert.ok(scalarText.includes('name: gpt-5'));
+  assert.ok(!scalarText.includes('&a1'));
+});
+
+test('routing.cooldown.status-code schema, validation, patching, and rebasing match CPA semantics', () => {
+  const networkGroup = CONFIG_GROUPS.find((group) => group.id === 'grp_proxy_retry');
+  assert.ok(networkGroup);
+  const transientIdx = networkGroup.fieldIds.indexOf('transientErrorCooldownSeconds');
+  const statusIdx = networkGroup.fieldIds.indexOf('cooldownStatusCode');
+  assert.equal(statusIdx, transientIdx + 1);
+
+  const field = ALL_CONFIG_FIELDS.find((entry) => entry.id === 'cooldownStatusCode');
+  assert.ok(field);
+  assert.deepEqual(field.yamlPath, ['routing', 'cooldown', 'status-code']);
+  assert.equal(field.allowEmpty, true);
+  assert.equal(field.placeholder, '429');
+  assert.equal(field.numberValidation, 'cooldown_status_code');
+
+  for (const valid of [undefined, null, 0, -0, 400, 429, 529, 599]) {
+    assert.equal(validateCooldownStatusCode(valid), null, `expected valid status code: ${JSON.stringify(valid)}`);
+  }
+  for (const invalid of [-1, 1, 200, 399, 600, 429.5, Number.NaN, Number.POSITIVE_INFINITY, '529', '', true, [529]]) {
+    assert.deepEqual(
+      validateCooldownStatusCode(invalid),
+      { kind: 'cooldown_status_code' },
+      `expected cooldown_status_code error: ${JSON.stringify(invalid)}`,
+    );
+  }
+
+  // Raw unparsed drafts and out-of-range YAML values both trigger validation errors.
+  const validDoc = parseDocument('routing:\n  cooldown:\n    status-code: 529\n');
+  const omittedDoc = parseDocument('routing:\n  cooldown:\n    disable-cooling: false\n');
+  assert.deepEqual(validateConfigScalarFields(validDoc), {});
+  assert.deepEqual(validateConfigScalarFields(omittedDoc), {});
+  assert.deepEqual(
+    validateConfigScalarFields(parseDocument('routing:\n  cooldown:\n    status-code: 200\n')),
+    { cooldownStatusCode: { kind: 'cooldown_status_code' } },
+  );
+  assert.deepEqual(
+    validateConfigScalarFields(parseDocument('routing:\n  cooldown:\n    status-code: "529"\n')),
+    { cooldownStatusCode: { kind: 'cooldown_status_code' } },
+  );
+  for (const badDraft of ['.', '-', 'abc', '200', '399', '600', '529.5']) {
+    assert.deepEqual(
+      validateConfigScalarFields(validDoc, { cooldownStatusCode: badDraft }),
+      { cooldownStatusCode: { kind: 'cooldown_status_code' } },
+      `expected draft error for ${JSON.stringify(badDraft)}`,
+    );
+  }
+  assert.deepEqual(validateConfigScalarFields(omittedDoc, { cooldownStatusCode: '0' }), {});
+  assert.deepEqual(validateConfigScalarFields(omittedDoc, { cooldownStatusCode: '529' }), {});
+
+  // Visual updates patch only routing.cooldown.status-code, preserve siblings/comments, and rebase cleanly.
+  const serverYaml = [
+    'routing:',
+    '  cooldown:',
+    '    disable-cooling: false # keep comment',
+    '    transient-error-cooldown-seconds: 30',
+    '',
+  ].join('\n');
+  const serverDoc = parseDocument(serverYaml);
+  const draftDoc = parseDocument(serverYaml);
+  assert.equal(getFieldSemanticValue(serverDoc, field), undefined);
+
+  updateFieldWithBaseline(draftDoc, serverDoc, field, 529);
+  assert.deepEqual(computeConfigChanges(serverDoc, draftDoc), [
+    { path: ['routing', 'cooldown', 'status-code'], value: 529 },
+  ]);
+
+  // Explicit 0 writes numeric 0; clearing reverts cleanly to baseline.
+  updateFieldWithBaseline(draftDoc, serverDoc, field, 0);
+  assert.deepEqual(computeConfigChanges(serverDoc, draftDoc), [
+    { path: ['routing', 'cooldown', 'status-code'], value: 0 },
+  ]);
+  updateFieldWithBaseline(draftDoc, serverDoc, field, null);
+  assert.equal(isConfigSemanticallyEqual(draftDoc, serverDoc, ALL_CONFIG_FIELDS), true);
+  assert.equal(draftDoc.toString(), serverYaml);
+
+  // Clearing an existing status-code emits a removal patch while preserving siblings.
+  const configuredDoc = parseDocument('routing:\n  cooldown:\n    disable-cooling: false\n    status-code: 529\n');
+  const clearedDoc = configuredDoc.clone();
+  updateFieldWithBaseline(clearedDoc, configuredDoc, field, null);
+  assert.deepEqual(computeConfigChanges(configuredDoc, clearedDoc), [
+    { path: ['routing', 'cooldown', 'status-code'], remove: true },
+  ]);
+
+  // Rebasing preserves a local status-code edit alongside an external sibling change.
+  const editedDoc = serverDoc.clone();
+  updateFieldWithBaseline(editedDoc, serverDoc, field, 529);
+  const newerServerYaml = serverYaml.replace('transient-error-cooldown-seconds: 30', 'transient-error-cooldown-seconds: 45');
+  const rebasedYaml = rebaseDraft(serverDoc, editedDoc, newerServerYaml);
+  assert.ok(rebasedYaml);
+  const rebasedDoc = parseDocument(rebasedYaml);
+  assert.equal(rebasedDoc.getIn(['routing', 'cooldown', 'transient-error-cooldown-seconds']), 45);
+  assert.equal(rebasedDoc.getIn(['routing', 'cooldown', 'status-code']), 529);
+  assert.ok(rebasedYaml.includes('# keep comment'));
 });
